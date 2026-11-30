@@ -117,7 +117,7 @@ export const PricingPage: React.FC<PricingPageProps> = ({
     // 2. Persist locally for immediate multi-screen synchronization
     try {
       localStorage.setItem('startbill_user_plan', planId);
-      localStorage.setItem('startbill_is_pro', (planId === 'pro' || planId === 'start') ? 'true' : 'false');
+      localStorage.setItem('startbill_is_pro', planId === 'pro' ? 'true' : 'false');
       window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: planId } }));
     } catch (e) {
       console.warn('Notice saving local plan:', e);
@@ -181,6 +181,8 @@ export const PricingPage: React.FC<PricingPageProps> = ({
         { label: 'Factures', value: 'Illimitées pendant 5 jours (puis 5)', included: true },
         { label: 'Période d\'essai', value: '5 jours complets offerts', included: true },
         { label: 'Clients', value: 'Illimité', included: true },
+        { label: 'Produits', value: 'Illimité', included: true },
+        { label: 'Dépenses', value: 'Illimité', included: true },
         { label: 'Paiements', value: 'Manuel (cash, virement)', included: true },
         { label: 'Téléchargement PDF', value: 'Disponible pendant l\'essai', included: true },
         { label: 'Rappels WhatsApp / SMS', value: 'Non disponible', included: false },
@@ -206,6 +208,8 @@ export const PricingPage: React.FC<PricingPageProps> = ({
       features: [
         { label: 'Factures', value: 'Illimité', included: true },
         { label: 'Clients', value: 'Illimité', included: true },
+        { label: 'Produits', value: 'Illimité', included: true },
+        { label: 'Dépenses', value: 'Illimité', included: true },
         { label: 'Paiements', value: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Manuel + Mobile Money' : 'Interac, Virement & Stripe', included: true },
         { label: 'Téléchargement PDF', value: 'Disponible', included: true },
         { label: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Rappels WhatsApp / SMS' : 'Relances courriel auto', value: 'Disponible', included: true },
@@ -229,6 +233,8 @@ export const PricingPage: React.FC<PricingPageProps> = ({
       features: [
         { label: 'Factures', value: 'Illimité', included: true },
         { label: 'Clients', value: 'Illimité', included: true },
+        { label: 'Produits', value: 'Illimité', included: true },
+        { label: 'Dépenses', value: 'Illimité', included: true },
         { label: 'Paiements', value: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Manuel + Mobile Money' : 'Interac, Virement & Stripe', included: true },
         { label: 'Téléchargement PDF', value: 'Disponible', included: true },
         { label: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Rappels WhatsApp / SMS' : 'Relances courriel auto', value: 'Disponible', included: true },
@@ -313,10 +319,10 @@ export const PricingPage: React.FC<PricingPageProps> = ({
           <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-blue-50 border border-emerald-200 rounded-2xl p-3.5 text-center shadow-2xs">
             <span className="inline-flex items-center gap-1.5 text-xs font-black text-emerald-800">
               <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Version Gratuite : Factures illimitées pendant 5 jours d'essai !</span>
+              <span>Version Gratuite : Produits, Dépenses &amp; Clients illimités + 5 jours de factures illimitées !</span>
             </span>
             <p className="text-[11px] text-emerald-700/90 mt-0.5 font-medium">
-              Créez autant de factures que nécessaire pour tester StartBill en conditions réelles sans restriction.
+              Créez autant de produits, dépenses, clients et factures que nécessaire pour tester StartBill sans restriction.
             </p>
           </div>
         </div>

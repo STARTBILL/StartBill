@@ -25,6 +25,8 @@ export const PLAN_LEVELS: Record<UserPlan, number> = {
 export interface PlanLimits {
   maxInvoices: number;
   maxClients: number;
+  maxProducts: number;
+  maxExpenses: number;
   allowPdfExport: boolean;
   allowWhatsApp: boolean;
   allowMobileMoney: boolean;
@@ -39,6 +41,8 @@ export const PLAN_LIMITS: Record<UserPlan, PlanLimits> = {
   free: {
     maxInvoices: 5,
     maxClients: 5,
+    maxProducts: 999999,
+    maxExpenses: 999999,
     allowPdfExport: false,
     allowWhatsApp: false,
     allowMobileMoney: false,
@@ -51,6 +55,8 @@ export const PLAN_LIMITS: Record<UserPlan, PlanLimits> = {
   start: {
     maxInvoices: 999999,
     maxClients: 999999,
+    maxProducts: 999999,
+    maxExpenses: 999999,
     allowPdfExport: true,
     allowWhatsApp: true,
     allowMobileMoney: true,
@@ -63,6 +69,8 @@ export const PLAN_LIMITS: Record<UserPlan, PlanLimits> = {
   pro: {
     maxInvoices: 999999,
     maxClients: 999999,
+    maxProducts: 999999,
+    maxExpenses: 999999,
     allowPdfExport: true,
     allowWhatsApp: true,
     allowMobileMoney: true,
@@ -75,6 +83,8 @@ export const PLAN_LIMITS: Record<UserPlan, PlanLimits> = {
   enterprise: {
     maxInvoices: 999999,
     maxClients: 999999,
+    maxProducts: 999999,
+    maxExpenses: 999999,
     allowPdfExport: true,
     allowWhatsApp: true,
     allowMobileMoney: true,

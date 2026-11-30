@@ -237,12 +237,22 @@ export default function DeviceSimulator({
   const [expenseTab, setExpenseTab] = useState<'Toutes' | 'Ce mois'>('Toutes');
   const [clientSearch, setClientSearch] = useState('');
   const [reportTab, setReportTab] = useState<'Aperçu' | 'Comparaison' | 'Catégories' | 'Analyse détaillée'>('Aperçu');
+  const [localPlan, setLocalPlan] = useState<'free' | 'start' | 'pro'>(() => {
+    try {
+      const savedPlan = localStorage.getItem('startbill_user_plan');
+      if (savedPlan === 'pro' || savedPlan === 'enterprise') return 'pro';
+      if (savedPlan === 'start') return 'start';
+      const savedPro = localStorage.getItem('startbill_is_pro');
+      if (savedPro === 'true') return 'pro';
+    } catch {}
+    return 'free';
+  });
   const [isPro, setIsPro] = useState(() => {
     try {
+      const savedPlan = localStorage.getItem('startbill_user_plan');
+      if (savedPlan) return savedPlan === 'pro' || savedPlan === 'enterprise';
       const savedPro = localStorage.getItem('startbill_is_pro');
       if (savedPro !== null) return savedPro === 'true';
-      const savedPlan = localStorage.getItem('startbill_user_plan');
-      if (savedPlan === 'pro' || savedPlan === 'start' || savedPlan === 'enterprise') return true;
     } catch {}
     return false;
   });
@@ -253,9 +263,14 @@ export default function DeviceSimulator({
   useEffect(() => {
     const handlePlanEvent = (e: any) => {
       const plan = e.detail?.plan;
-      if (plan === 'pro' || plan === 'start' || plan === 'enterprise') {
+      if (plan === 'pro' || plan === 'enterprise') {
+        setLocalPlan('pro');
         setIsPro(true);
+      } else if (plan === 'start') {
+        setLocalPlan('start');
+        setIsPro(false);
       } else if (plan === 'free') {
+        setLocalPlan('free');
         setIsPro(false);
       }
     };
@@ -275,7 +290,27 @@ export default function DeviceSimulator({
   const [customAmountPaid, setCustomAmountPaid] = useState<string>('');
   const [lastInvoiceId, setLastInvoiceId] = useState<string>('');
 
-  const { user: authUser, firebaseUser, signOutUser, isSuperAdmin, userPlan, userRole, canAccess, loginWithEmail } = useAuth();
+  const { user: authUser, firebaseUser, signOutUser, isSuperAdmin, userPlan, userRole, canAccess, loginWithEmail, updateUserPlan } = useAuth();
+
+  useEffect(() => {
+    if (userPlan === 'pro' || userPlan === 'enterprise') {
+      setLocalPlan('pro');
+      setIsPro(true);
+    } else if (userPlan === 'start') {
+      setLocalPlan('start');
+      setIsPro(false);
+    } else if (authUser) {
+      setLocalPlan('free');
+      setIsPro(false);
+    }
+  }, [userPlan, authUser]);
+
+  const effectivePlan: 'free' | 'start' | 'pro' =
+    userPlan === 'pro' || userPlan === 'enterprise'
+      ? 'pro'
+      : userPlan === 'start'
+        ? 'start'
+        : localPlan;
 
   // Single source of truth derived from App.tsx and AuthContext
   const currentUser = firebaseUser && !firebaseUser.isAnonymous ? firebaseUser : (authUser && !authUser.isAnonymous ? authUser : null);
@@ -1280,17 +1315,21 @@ export default function DeviceSimulator({
 
         {/* Sidebar Footer */}
         <div className="pt-4 border-t border-secondary-100 space-y-3">
-          {/* Pro Upgrade Card inside Sidebar (SaaS style) */}
-          {!isPro ? (
+          {/* Plan Upgrade Card inside Sidebar (SaaS style) */}
+          {effectivePlan !== 'pro' ? (
             <div className="bg-gradient-to-br from-primary-50 to-indigo-50 border border-primary-100/70 rounded-2xl p-3.5 space-y-2.5">
               <div className="flex items-center gap-2">
                 <div className="w-6 h-6 rounded-lg bg-blue-500 flex items-center justify-center text-white">
                   <Zap className="w-3.5 h-3.5" />
                 </div>
-                <div className="text-[11px] font-black text-secondary-900">Passer en Pro</div>
+                <div className="text-[11px] font-black text-secondary-900">
+                  {effectivePlan === 'start' ? 'Passer en Pro' : 'Passer en Start'}
+                </div>
               </div>
               <p className="text-[10px] text-secondary-500 leading-normal">
-                Débloquez toutes les fonctionnalités et l'IA illimitée.
+                {effectivePlan === 'start'
+                  ? "Débloquez les alertes fiscales, analyses, exports comptables et le Conseiller AI."
+                  : "Factures illimitées, export PDF conforme et paiements Interac & Stripe."}
               </p>
               <button
                 onClick={() => {
@@ -1299,7 +1338,7 @@ export default function DeviceSimulator({
                 }}
                 className="w-full bg-blue-500 hover:bg-blue-700 text-white text-[10px] font-bold py-1.5 px-3 rounded-lg shadow-sm transition cursor-pointer"
               >
-                Devenir Pro
+                {effectivePlan === 'start' ? 'Passer en Pro' : 'Passer en Start'}
               </button>
             </div>
           ) : (
@@ -1462,6 +1501,29 @@ export default function DeviceSimulator({
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (effectivePlan === 'pro') {
+                  setScreen('pricing');
+                } else {
+                  setShowProUpgradeModal(true);
+                }
+              }}
+              className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-black transition cursor-pointer ${
+                effectivePlan === 'pro'
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                  : effectivePlan === 'start'
+                    ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
+                    : 'bg-blue-500/20 text-blue-300 border border-blue-400/40'
+              }`}
+            >
+              {effectivePlan === 'pro'
+                ? 'PRO'
+                : effectivePlan === 'start'
+                  ? 'Passer en Pro'
+                  : 'Passer en Start'}
+            </button>
             <span className="bg-blue-500/10 text-blue-400 text-[9px] font-bold px-2 py-0.5 rounded-full border border-blue-500/20">
               {isDbConnected ? "Live" : "Offline"}
             </span>
@@ -1647,13 +1709,31 @@ export default function DeviceSimulator({
                 <Lock className="w-4 h-4" />
               </button>
 
-              {/* Pro Status Badge */}
+              {/* Plan / Upgrade Status Badge */}
               <button
                 type="button"
-                onClick={() => setShowProUpgradeModal(true)}
-                className="inline-flex items-center px-2.5 py-1 bg-gradient-to-r from-amber-500/10 to-amber-600/10 border border-amber-300 text-amber-800 rounded-full text-[11px] font-black hover:bg-amber-100 transition cursor-pointer"
+                onClick={() => {
+                  if (effectivePlan === 'pro') {
+                    setScreen('pricing');
+                  } else {
+                    setShowProUpgradeModal(true);
+                  }
+                }}
+                className={`inline-flex items-center px-3 py-1 rounded-full text-[11px] font-black transition cursor-pointer border ${
+                  effectivePlan === 'pro'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                    : effectivePlan === 'start'
+                      ? 'bg-gradient-to-r from-amber-500/10 to-amber-600/10 border-amber-300 text-amber-800 hover:bg-amber-100'
+                      : 'bg-gradient-to-r from-blue-500/10 to-indigo-500/10 border-blue-300 text-blue-800 hover:bg-blue-100'
+                }`}
               >
-                <span>{isPro ? 'PRO' : 'PASSER PRO'}</span>
+                <span>
+                  {effectivePlan === 'pro'
+                    ? 'PRO'
+                    : effectivePlan === 'start'
+                      ? 'Passer en Pro'
+                      : 'Passer en Start'}
+                </span>
               </button>
             </div>
           </header>
@@ -3221,12 +3301,12 @@ export default function DeviceSimulator({
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-24">
             <PricingPage
               setScreen={setScreen}
-              currentPlan={isPro ? 'pro' : ((userPlan === 'enterprise' ? 'pro' : userPlan as any) || 'free')}
+              currentPlan={effectivePlan}
               onSelectPlan={(planId) => {
-                const isNowPro = planId === 'pro' || planId === 'start';
-                setIsPro(isNowPro);
+                setLocalPlan(planId);
+                setIsPro(planId === 'pro');
                 try {
-                  localStorage.setItem('startbill_is_pro', isNowPro ? 'true' : 'false');
+                  localStorage.setItem('startbill_is_pro', planId === 'pro' ? 'true' : 'false');
                   localStorage.setItem('startbill_user_plan', planId);
                   window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: planId } }));
                 } catch {}
@@ -4252,23 +4332,40 @@ export default function DeviceSimulator({
       )}
 
       {/* ======================================= */}
-      {/* MODAL: PRO UPGRADE (HIGH CONVERTING SAAS MODAL) */}
+      {/* MODAL: PLAN UPGRADE (START FOR FREE, PRO FOR START) */}
       {/* ======================================= */}
       {showProUpgradeModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-3xl p-6 w-full max-w-[480px] shadow-2xl border border-slate-100 space-y-5 animate-in fade-in zoom-in-95 duration-200">
+        <div
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center z-50 p-0 sm:p-4"
+          onClick={() => setShowProUpgradeModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 w-full max-w-[480px] shadow-2xl border border-slate-100 space-y-5 max-h-[92dvh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200"
+          >
+            <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto sm:hidden" />
             <div className="text-center space-y-1.5">
               <div className="w-11 h-11 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center mx-auto">
                 <Zap className="w-6 h-6 text-[#1F6FEB]" />
               </div>
-              <h3 className="text-lg font-black text-slate-950">Devenez StartBill PRO</h3>
-              <p className="text-xs text-slate-500 font-semibold">Le copilote fiscal ultime pour les entrepreneurs canadiens.</p>
+              <h3 className="text-lg font-black text-slate-950">
+                {effectivePlan === 'start' ? 'Passez à StartBill Pro' : 'Passez à StartBill Start'}
+              </h3>
+              <p className="text-xs text-slate-500 font-semibold">
+                {effectivePlan === 'start'
+                  ? 'Le copilote fiscal complet avec alertes, analyses avancées et IA.'
+                  : "L'essentiel pour facturer en illimité avec PDF et paiements en ligne."}
+              </p>
             </div>
 
             <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-100 rounded-2xl p-4 flex justify-between items-center">
               <div>
-                <span className="text-xs font-black text-slate-500 uppercase tracking-widest block">Tarif unique</span>
-                <span className="text-2xl font-black text-[#1F6FEB]">19,00 $ <span className="text-xs text-slate-500 font-bold">CAD/mois</span></span>
+                <span className="text-xs font-black text-slate-500 uppercase tracking-widest block">
+                  {effectivePlan === 'start' ? 'Forfait Pro' : 'Forfait Start'}
+                </span>
+                <span className="text-2xl font-black text-[#1F6FEB]">
+                  {effectivePlan === 'start' ? '30,00 $' : '15,00 $'} <span className="text-xs text-slate-500 font-bold">CAD/mois</span>
+                </span>
               </div>
               <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-full uppercase tracking-wider">
                 Essai de 14 jours gratuit
@@ -4276,13 +4373,22 @@ export default function DeviceSimulator({
             </div>
 
             <div className="space-y-2.5">
-              {[
-                'Export des déclarations de fin d\'année prêtes pour l\'ARC / RQ',
-                'Graphiques de revenus et rapports de marge avancés',
-                'Clients illimités (limité à 5 sur le plan gratuit)',
-                'Reconnaissance automatique des taxes sur reçus photographiques',
-                'Support prioritaire en français et anglais',
-              ].map((feat, idx) => (
+              {(effectivePlan === 'start'
+                ? [
+                    'Alertes fiscales et détection des seuils TPS/TVQ',
+                    'Export des déclarations prêtes pour l\'ARC / Revenu Québec',
+                    'Analyses financières avancées et prévisions de trésorerie',
+                    'Exports comptables complets aux formats CSV & Excel',
+                    'Conseiller financier IA illimité',
+                  ]
+                : [
+                    'Factures, clients, produits et dépenses en illimité',
+                    'Téléchargement et envoi de factures PDF conformes',
+                    'Encaissement par Virement Interac, virement et Stripe',
+                    'Relances courriel automatiques de vos factures',
+                    'Support en français et en anglais',
+                  ]
+              ).map((feat, idx) => (
                 <div key={idx} className="flex items-start gap-2.5 text-xs text-slate-700 font-bold">
                   <Check className="w-3.5 h-3.5 text-[#1F6FEB] shrink-0 mt-0.5" strokeWidth={3} />
                   <span>{feat}</span>
@@ -4290,25 +4396,44 @@ export default function DeviceSimulator({
               ))}
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
+              <button
+                type="button"
+                onClick={async () => {
+                  const nextPlan = effectivePlan === 'start' ? 'pro' : 'start';
+                  setLocalPlan(nextPlan);
+                  setIsPro(nextPlan === 'pro');
+                  await updateUserPlan(nextPlan);
+                  window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: nextPlan } }));
+                  setShowProUpgradeModal(false);
+                  triggerToast(
+                    nextPlan === 'pro'
+                      ? 'Félicitations ! Votre forfait Pro est maintenant activé !'
+                      : 'Félicitations ! Votre forfait Start est maintenant activé !'
+                  );
+                }}
+                className="w-full bg-[#1F6FEB] hover:bg-[#1a5fcd] text-white text-xs font-extrabold py-3 rounded-xl shadow-lg shadow-[#1F6FEB]/20 transition text-center block min-h-[44px] cursor-pointer"
+              >
+                {effectivePlan === 'start' ? 'Activer mon accès Pro instantané' : 'Activer mon accès Start instantané'}
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
-                  setIsPro(true);
                   setShowProUpgradeModal(false);
-                  triggerToast('Félicitations ! Votre Plan PRO est maintenant activé !');
+                  setScreen('pricing');
                 }}
-                className="w-full bg-[#1F6FEB] hover:bg-[#1a5fcd] text-white text-xs font-extrabold py-3 rounded-xl shadow-lg shadow-[#1F6FEB]/20 transition text-center block"
+                className="w-full text-xs font-bold text-blue-600 hover:text-blue-700 text-center py-2 transition cursor-pointer"
               >
-                Activer mon accès PRO instantané
+                Comparer tous les forfaits
               </button>
               
               <button
                 type="button"
                 onClick={() => setShowProUpgradeModal(false)}
-                className="w-full text-xs font-bold text-slate-400 hover:text-slate-600 text-center py-1 transition"
+                className="w-full text-xs font-bold text-slate-400 hover:text-slate-600 text-center py-1 transition cursor-pointer"
               >
-                Continuer avec la version gratuite
+                {effectivePlan === 'start' ? 'Continuer avec le forfait Start' : 'Continuer avec la version gratuite'}
               </button>
             </div>
           </div>

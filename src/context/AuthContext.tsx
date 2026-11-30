@@ -487,7 +487,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const updateUserPlan = async (newPlan: UserPlan) => {
     try {
       localStorage.setItem('startbill_user_plan', newPlan);
-      localStorage.setItem('startbill_is_pro', (newPlan === 'pro' || newPlan === 'enterprise' || newPlan === 'start') ? 'true' : 'false');
+      localStorage.setItem('startbill_is_pro', (newPlan === 'pro' || newPlan === 'enterprise') ? 'true' : 'false');
     } catch {}
 
     setUser(prev => prev ? { ...prev, plan: newPlan } : {

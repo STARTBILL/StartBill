@@ -264,7 +264,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   companies = []
 }) => {
   const { regionalSettings } = useRegionalContext();
-  const { user: authUser } = useAuth();
+  const { user: authUser, userPlan, updateUserPlan } = useAuth();
+  const activePlan: 'free' | 'start' | 'pro' =
+    userPlan === 'pro' || userPlan === 'enterprise' || isPro
+      ? 'pro'
+      : userPlan === 'start'
+        ? 'start'
+        : 'free';
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [hasSaved, setHasSaved] = useState(false);
@@ -2243,22 +2249,32 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Plan d'abonnement actif</span>
                 <div className="flex items-center gap-2 mt-1">
                   <h2 className="text-xl font-black text-slate-900">
-                    {isPro ? 'StartBill PRO Entreprise' : 'StartBill Starter Gratuit'}
+                    {activePlan === 'pro'
+                      ? 'StartBill PRO Entreprise'
+                      : activePlan === 'start'
+                        ? 'StartBill Start'
+                        : 'StartBill Gratuit'}
                   </h2>
                   <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full ${
-                    isPro ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'
+                    activePlan === 'pro'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : activePlan === 'start'
+                        ? 'bg-blue-100 text-blue-800'
+                        : 'bg-slate-100 text-slate-700'
                   }`}>
-                    {isPro ? 'ACTIF PRO' : 'GRATUIT'}
+                    {activePlan === 'pro' ? 'ACTIF PRO' : activePlan === 'start' ? 'START' : 'GRATUIT'}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-1">
-                  {isPro 
-                    ? 'Accès illimité à tous les modules, exports comptables, IA prédictive et multi-devises.' 
-                    : 'Passez au forfait PRO pour lever les restrictions de facturation et activer le Conseiller IA.'}
+                  {activePlan === 'pro'
+                    ? 'Accès illimité à tous les modules, exports comptables, IA prédictive et multi-devises.'
+                    : activePlan === 'start'
+                      ? 'Passez en Pro pour débloquer les alertes fiscales, analyses financières, exports comptables et le Conseiller IA.'
+                      : 'Produits, Dépenses et Clients illimités. Passez en Start pour facturer en illimité avec PDF et paiements en ligne.'}
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setScreen('pricing')}
@@ -2267,23 +2283,41 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   Comparer les forfaits
                 </button>
 
-                {!isPro ? (
+                {activePlan === 'free' ? (
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsPro(true);
-                      triggerToast('Félicitations ! Votre compte a été mis à niveau vers le Plan PRO.');
+                    onClick={async () => {
+                      setIsPro(false);
+                      await updateUserPlan('start');
+                      window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: 'start' } }));
+                      triggerToast('Félicitations ! Votre compte a été mis à niveau vers le forfait Start.');
                     }}
                     className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold px-4 py-2 rounded-xl shadow-md transition cursor-pointer flex items-center gap-1.5"
                   >
                     <Zap className="w-3.5 h-3.5" />
-                    <span>Activer PRO (19 $/mois)</span>
+                    <span>Passer en Start (15 $/mois)</span>
+                  </button>
+                ) : activePlan === 'start' ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setIsPro(true);
+                      await updateUserPlan('pro');
+                      window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: 'pro' } }));
+                      triggerToast('Félicitations ! Votre compte a été mis à niveau vers le forfait Pro.');
+                    }}
+                    className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold px-4 py-2 rounded-xl shadow-md transition cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>Passer en Pro (30 $/mois)</span>
                   </button>
                 ) : (
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       setIsPro(false);
+                      await updateUserPlan('free');
+                      window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: 'free' } }));
                       triggerToast('Abonnement PRO suspendu. Compte repassé en version Gratuite.');
                     }}
                     className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold px-3 py-2 rounded-xl transition cursor-pointer"
@@ -2295,34 +2329,44 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
 
             {/* Quotas & Capacity Usage */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-bold text-slate-700">Factures émises</span>
-                  <span className="text-slate-500 font-semibold">{invoices.length} {isPro ? '/ Illimité' : '/ 5 max'}</span>
+                  <span className="text-slate-500 font-semibold">{invoices.length} {activePlan !== 'free' ? '/ Illimité' : '/ 5 max (après essai)'}</span>
                 </div>
                 <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
-                  <div className="bg-blue-600 h-full rounded-full" style={{ width: isPro ? '25%' : `${Math.min(100, (invoices.length / 5) * 100)}%` }} />
+                  <div className="bg-blue-600 h-full rounded-full" style={{ width: activePlan !== 'free' ? '25%' : `${Math.min(100, (invoices.length / 5) * 100)}%` }} />
+                </div>
+              </div>
+
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-700">Produits &amp; Services</span>
+                  <span className="text-emerald-700 font-semibold">{products.length} / Illimité</span>
+                </div>
+                <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
+                  <div className="bg-emerald-600 h-full rounded-full" style={{ width: '100%' }} />
+                </div>
+              </div>
+
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-700">Dépenses</span>
+                  <span className="text-emerald-700 font-semibold">{expenses.length} / Illimité</span>
+                </div>
+                <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
+                  <div className="bg-emerald-600 h-full rounded-full" style={{ width: '100%' }} />
                 </div>
               </div>
 
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-bold text-slate-700">Clients enregistrés</span>
-                  <span className="text-slate-500 font-semibold">{clients.length} {isPro ? '/ Illimité' : '/ 10 max'}</span>
+                  <span className="text-emerald-700 font-semibold">{clients.length} / Illimité</span>
                 </div>
                 <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
-                  <div className="bg-emerald-600 h-full rounded-full" style={{ width: isPro ? '35%' : `${Math.min(100, (clients.length / 10) * 100)}%` }} />
-                </div>
-              </div>
-
-              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-slate-700">Conseiller IA Financier</span>
-                  <span className="text-slate-500 font-semibold">{isPro ? 'Actif' : 'Limité'}</span>
-                </div>
-                <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
-                  <div className="bg-indigo-600 h-full rounded-full" style={{ width: isPro ? '100%' : '20%' }} />
+                  <div className="bg-indigo-600 h-full rounded-full" style={{ width: '100%' }} />
                 </div>
               </div>
             </div>
