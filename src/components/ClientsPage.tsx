@@ -1076,9 +1076,16 @@ export default function ClientsPage({
       {/* MODAL: ADD / EDIT CLIENT FORM */}
       {/* ========================================== */}
       {showModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-lg bg-white shadow-2xl rounded-2xl border-slate-200 p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center z-50 p-0 sm:p-4"
+          onClick={() => setShowModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-white shadow-2xl rounded-t-3xl sm:rounded-2xl border border-slate-200 max-h-[92dvh] sm:max-h-[90vh] flex flex-col overflow-hidden"
+          >
+            <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto mt-2.5 sm:hidden shrink-0" />
+            <div className="flex items-center justify-between border-b border-slate-100 px-4 sm:px-6 py-3 shrink-0">
               <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
                 <Users className="w-4 h-4 text-blue-600" />
                 {editingClient ? 'Modifier le client' : 'Ajouter un nouveau client'}
@@ -1086,121 +1093,125 @@ export default function ClientsPage({
               <button 
                 type="button" 
                 onClick={() => setShowModal(false)}
-                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
+                aria-label="Fermer"
+                className="text-slate-400 hover:text-slate-700 min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl hover:bg-slate-100 transition cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSubmitClient} className="space-y-3.5 text-left">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Input
-                  label="Nom complet ou raison sociale *"
-                  required
-                  placeholder="Ex: ABC Construction"
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                />
-
-                <Input
-                  label="Entreprise / Compagnie"
-                  placeholder="Ex: ABC Construction Inc."
-                  value={formData.company}
-                  onChange={(e) => setFormData({ ...formData, company: e.target.value })}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="flex flex-col gap-1">
-                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                    Type de client
-                  </label>
-                  <select
-                    value={formData.type}
-                    onChange={(e) => setFormData({ ...formData, type: e.target.value as any })}
-                    className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 outline-none focus:bg-white focus:border-blue-500 transition"
-                  >
-                    <option value="Entreprise">Entreprise</option>
-                    <option value="Particulier">Particulier</option>
-                  </select>
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                    Statut
-                  </label>
-                  <select
-                    value={formData.status}
-                    onChange={(e) => setFormData({ ...formData, status: e.target.value as any })}
-                    className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 outline-none focus:bg-white focus:border-blue-500 transition"
-                  >
-                    <option value="Actif">Actif</option>
-                    <option value="Inactif">Inactif</option>
-                    <option value="Bloqué">Bloqué</option>
-                    <option value="Décédé">Décédé</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Input
-                  label="Adresse courriel"
-                  type="email"
-                  placeholder="Ex: contact@client.ca"
-                  value={formData.email}
-                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                  icon={<Mail className="w-3.5 h-3.5" />}
-                />
-
-                <Input
-                  label="Numéro de téléphone"
-                  type="tel"
-                  placeholder="Ex: (514) 555-1111"
-                  value={formData.phone}
-                  onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                  icon={<Phone className="w-3.5 h-3.5" />}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
+            <form onSubmit={handleSubmitClient} className="flex flex-col flex-1 min-h-0 overflow-hidden text-left">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 space-y-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Input
-                    label="Adresse postale"
-                    placeholder="Ex: 1250 Boulevard René-Lévesque Ouest, Montréal"
-                    value={formData.address}
-                    onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                    icon={<MapPin className="w-3.5 h-3.5" />}
+                    label="Nom complet ou raison sociale *"
+                    required
+                    placeholder="Ex: ABC Construction"
+                    value={formData.name}
+                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  />
+
+                  <Input
+                    label="Entreprise / Compagnie"
+                    placeholder="Ex: ABC Construction Inc."
+                    value={formData.company}
+                    onChange={(e) => setFormData({ ...formData, company: e.target.value })}
                   />
                 </div>
 
-                <div className="flex flex-col gap-1">
-                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                    Province
-                  </label>
-                  <select
-                    value={formData.province}
-                    onChange={(e) => setFormData({ ...formData, province: e.target.value })}
-                    className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 outline-none focus:bg-white focus:border-blue-500 transition"
-                  >
-                    <option value="Québec">Québec</option>
-                    <option value="Ontario">Ontario</option>
-                    <option value="Alberta">Alberta</option>
-                    <option value="Colombie-Britannique">Colombie-Britannique</option>
-                    <option value="Manitoba">Manitoba</option>
-                    <option value="Saskatchewan">Saskatchewan</option>
-                    <option value="Nouvelle-Écosse">Nouvelle-Écosse</option>
-                    <option value="Nouveau-Brunswick">Nouveau-Brunswick</option>
-                    <option value="Autre">Autre</option>
-                  </select>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                      Type de client
+                    </label>
+                    <select
+                      value={formData.type}
+                      onChange={(e) => setFormData({ ...formData, type: e.target.value as any })}
+                      className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 outline-none focus:bg-white focus:border-blue-500 transition"
+                    >
+                      <option value="Entreprise">Entreprise</option>
+                      <option value="Particulier">Particulier</option>
+                    </select>
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                      Statut
+                    </label>
+                    <select
+                      value={formData.status}
+                      onChange={(e) => setFormData({ ...formData, status: e.target.value as any })}
+                      className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 outline-none focus:bg-white focus:border-blue-500 transition"
+                    >
+                      <option value="Actif">Actif</option>
+                      <option value="Inactif">Inactif</option>
+                      <option value="Bloqué">Bloqué</option>
+                      <option value="Décédé">Décédé</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input
+                    label="Adresse courriel"
+                    type="email"
+                    placeholder="Ex: contact@client.ca"
+                    value={formData.email}
+                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                    icon={<Mail className="w-3.5 h-3.5" />}
+                  />
+
+                  <Input
+                    label="Numéro de téléphone"
+                    type="tel"
+                    placeholder="Ex: (514) 555-1111"
+                    value={formData.phone}
+                    onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                    icon={<Phone className="w-3.5 h-3.5" />}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <Input
+                      label="Adresse postale"
+                      placeholder="Ex: 1250 Boulevard René-Lévesque Ouest, Montréal"
+                      value={formData.address}
+                      onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                      icon={<MapPin className="w-3.5 h-3.5" />}
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                      Province
+                    </label>
+                    <select
+                      value={formData.province}
+                      onChange={(e) => setFormData({ ...formData, province: e.target.value })}
+                      className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl py-2 px-3 outline-none focus:bg-white focus:border-blue-500 transition"
+                    >
+                      <option value="Québec">Québec</option>
+                      <option value="Ontario">Ontario</option>
+                      <option value="Alberta">Alberta</option>
+                      <option value="Colombie-Britannique">Colombie-Britannique</option>
+                      <option value="Manitoba">Manitoba</option>
+                      <option value="Saskatchewan">Saskatchewan</option>
+                      <option value="Nouvelle-Écosse">Nouvelle-Écosse</option>
+                      <option value="Nouveau-Brunswick">Nouveau-Brunswick</option>
+                      <option value="Autre">Autre</option>
+                    </select>
+                  </div>
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-4 border-t border-slate-100">
+              <div className="shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 px-4 sm:px-6 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] bg-white border-t border-slate-200">
                 <Button 
                   type="button" 
                   variant="outline" 
                   size="sm" 
                   onClick={() => setShowModal(false)}
+                  className="min-h-[44px] sm:min-h-0 w-full sm:w-auto"
                 >
                   Annuler
                 </Button>
@@ -1208,12 +1219,13 @@ export default function ClientsPage({
                   type="submit" 
                   variant="primary" 
                   size="sm"
+                  className="min-h-[44px] sm:min-h-0 w-full sm:w-auto text-sm sm:text-xs font-bold"
                 >
                   {editingClient ? 'Mettre à jour' : 'Enregistrer le client'}
                 </Button>
               </div>
             </form>
-          </Card>
+          </div>
         </div>
       )}
 

@@ -41,6 +41,7 @@ interface PaymentsPageProps {
   setSelectedInvoiceId: (id: string) => void;
   currencySymbol?: string;
   companyName?: string;
+  embedded?: boolean;
 }
 
 export default function PaymentsPage({
@@ -51,7 +52,8 @@ export default function PaymentsPage({
   setScreen,
   setSelectedInvoiceId,
   currencySymbol = '$',
-  companyName = 'Mon Entreprise Inc.'
+  companyName = 'Mon Entreprise Inc.',
+  embedded = false
 }: PaymentsPageProps) {
   // Navigation tabs within Payments
   const [activeTab, setActiveTab] = useState<'journal' | 'pending'>('journal');
@@ -288,49 +290,86 @@ export default function PaymentsPage({
   };
 
   return (
-    <div className="flex-1 flex flex-col overflow-y-auto px-4 sm:px-8 py-6 pb-24 max-w-7xl mx-auto w-full space-y-6">
+    <div className={embedded ? 'w-full space-y-5' : 'flex-1 flex flex-col overflow-y-auto px-4 sm:px-8 py-6 pb-24 max-w-7xl mx-auto w-full space-y-6'}>
       {/* 1. HEADER */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200/80 pb-5">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2.5">
-            <Wallet className="w-7 h-7 text-blue-600" />
-            <span>Paiements & Encaissements</span>
-          </h1>
-          <p className="text-xs text-slate-500 font-medium mt-1">
+      {embedded ? (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/80 border border-slate-200/80 rounded-2xl p-3.5 sm:px-4">
+          <p className="text-xs text-slate-600 font-medium">
             Suivez vos encaissements, enregistrez les règlements (totaux ou partiels) et éditez vos reçus officiels.
           </p>
-        </div>
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleExportCsv}
+              className="flex items-center gap-1.5 text-xs text-slate-700 bg-white min-h-[40px]"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-500" /> Exporter (CSV)
+            </Button>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={handleExportCsv}
-            className="flex items-center gap-1.5 text-xs text-slate-700 bg-white"
-          >
-            <Download className="w-3.5 h-3.5 text-slate-500" /> Exporter (CSV)
-          </Button>
-
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              if (openInvoices.length > 0) {
-                handleOpenPaymentForInvoice(openInvoices[0]);
-              } else if (invoices.length > 0) {
-                handleOpenPaymentForInvoice(invoices[0]);
-              } else {
-                triggerToast('Aucune facture disponible.');
-              }
-            }}
-            className="flex items-center gap-1.5 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm"
-          >
-            <Plus className="w-4 h-4" /> Enregistrer un paiement
-          </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                if (openInvoices.length > 0) {
+                  handleOpenPaymentForInvoice(openInvoices[0]);
+                } else if (invoices.length > 0) {
+                  handleOpenPaymentForInvoice(invoices[0]);
+                } else {
+                  triggerToast('Aucune facture disponible.');
+                }
+              }}
+              className="flex items-center gap-1.5 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm min-h-[40px]"
+            >
+              <Plus className="w-4 h-4" /> Enregistrer un paiement
+            </Button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200/80 pb-5">
+          <div>
+            <h1 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2.5">
+              <Wallet className="w-7 h-7 text-blue-600" />
+              <span>Paiements & Encaissements</span>
+            </h1>
+            <p className="text-xs text-slate-500 font-medium mt-1">
+              Suivez vos encaissements, enregistrez les règlements (totaux ou partiels) et éditez vos reçus officiels.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleExportCsv}
+              className="flex items-center gap-1.5 text-xs text-slate-700 bg-white min-h-[40px]"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-500" /> Exporter (CSV)
+            </Button>
+
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                if (openInvoices.length > 0) {
+                  handleOpenPaymentForInvoice(openInvoices[0]);
+                } else if (invoices.length > 0) {
+                  handleOpenPaymentForInvoice(invoices[0]);
+                } else {
+                  triggerToast('Aucune facture disponible.');
+                }
+              }}
+              className="flex items-center gap-1.5 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-sm min-h-[40px]"
+            >
+              <Plus className="w-4 h-4" /> Enregistrer un paiement
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* 2. KPI METRICS CARDS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -439,14 +478,16 @@ export default function PaymentsPage({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setScreen('invoices')}
-          className="text-xs font-semibold text-blue-600 hover:text-blue-700 flex items-center gap-1 pb-3"
-        >
-          <span>Accéder aux Factures</span>
-          <ArrowUpRight className="w-3.5 h-3.5" />
-        </button>
+        {!embedded && (
+          <button
+            type="button"
+            onClick={() => setScreen('invoices')}
+            className="text-xs font-semibold text-blue-600 hover:text-blue-700 flex items-center gap-1 pb-3 shrink-0"
+          >
+            <span className="hidden sm:inline">Accéder aux Factures</span>
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
       {/* 4. FILTERS & SEARCH BAR */}
@@ -781,10 +822,17 @@ export default function PaymentsPage({
 
       {/* 7. MODAL: ENREGISTRER UN PAIEMENT */}
       {showPaymentModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowPaymentModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-t-3xl sm:rounded-2xl max-w-lg w-full shadow-2xl max-h-[92dvh] sm:max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto mt-2.5 sm:hidden shrink-0" />
             {/* Modal Header */}
-            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-slate-900 text-white flex items-center justify-between shrink-0 mt-2 sm:mt-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-blue-600/30 text-blue-400 flex items-center justify-center">
                   <Wallet className="w-4 h-4" />
@@ -795,15 +843,17 @@ export default function PaymentsPage({
                 </div>
               </div>
               <button 
+                type="button"
                 onClick={() => setShowPaymentModal(false)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg transition"
+                className="text-slate-400 hover:text-white p-1.5 rounded-lg transition"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {/* Modal Body */}
-            <form onSubmit={handleSubmitPayment} className="p-6 space-y-4">
+            <form onSubmit={handleSubmitPayment} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4">
               {/* Select Invoice */}
               <div>
                 <label className="text-[11px] font-bold text-slate-600 uppercase tracking-wider block mb-1">
@@ -812,7 +862,7 @@ export default function PaymentsPage({
                 <select
                   value={targetInvoiceId}
                   onChange={(e) => handleTargetInvoiceChange(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:border-blue-500 focus:bg-white"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-800 focus:outline-none focus:border-blue-500 focus:bg-white"
                   required
                 >
                   <option value="">Sélectionnez une facture...</option>
@@ -832,6 +882,7 @@ export default function PaymentsPage({
               {/* Target Invoice Card Info */}
               {(() => {
                 const inv = invoices.find(i => i.id === targetInvoiceId);
+                if (!inv) return null;
                 const pStatus = getPaymentSectionStatus(inv);
                 const badge = getPaymentStatusBadgeStyle(pStatus);
                 const isPaid = pStatus === 'Payé';
@@ -849,15 +900,15 @@ export default function PaymentsPage({
                     </div>
                     <div className="flex justify-between text-slate-500">
                       <span>Total de la facture :</span>
-                      <span className="font-bold text-slate-800">{(inv.total || 0).toFixed(2)} {currencySymbol}</span>
+                      <span className="font-bold text-slate-800 tabular-nums">{(inv.total || 0).toFixed(2)} {currencySymbol}</span>
                     </div>
                     <div className="flex justify-between text-emerald-600">
                       <span>Déjà encaissé :</span>
-                      <span className="font-bold">{paid.toFixed(2)} {currencySymbol}</span>
+                      <span className="font-bold tabular-nums">{paid.toFixed(2)} {currencySymbol}</span>
                     </div>
                     <div className="flex justify-between border-t border-slate-200 pt-1.5 text-amber-700 font-black">
                       <span>Solde restant dû :</span>
-                      <span>{remaining.toFixed(2)} {currencySymbol}</span>
+                      <span className="tabular-nums">{remaining.toFixed(2)} {currencySymbol}</span>
                     </div>
                   </div>
                 );
@@ -979,13 +1030,16 @@ export default function PaymentsPage({
                 />
               </div>
 
-              {/* Footer buttons */}
-              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100">
+              </div>
+
+              {/* Sticky Footer buttons */}
+              <div className="flex items-center gap-2.5 px-4 sm:px-6 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-slate-100 bg-white shrink-0">
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   onClick={() => setShowPaymentModal(false)}
+                  className="flex-1 sm:flex-initial min-h-[44px]"
                 >
                   Annuler
                 </Button>
@@ -994,7 +1048,7 @@ export default function PaymentsPage({
                   type="submit"
                   variant="primary"
                   size="sm"
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                  className="flex-[2] sm:flex-initial bg-emerald-600 hover:bg-emerald-700 text-white font-bold min-h-[44px]"
                 >
                   Confirmer l'encaissement
                 </Button>
@@ -1006,10 +1060,17 @@ export default function PaymentsPage({
 
       {/* 8. MODAL: REÇU OFFICIEL DE PAIEMENT */}
       {showReceiptModal && receiptInvoice && (
-        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowReceiptModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-t-3xl sm:rounded-2xl max-w-md w-full shadow-2xl max-h-[92dvh] sm:max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+          >
+            <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto mt-2.5 sm:hidden shrink-0" />
             {/* Action Bar */}
-            <div className="px-5 py-3 bg-slate-900 text-white flex items-center justify-between no-print">
+            <div className="px-5 py-3 bg-slate-900 text-white flex items-center justify-between no-print shrink-0 mt-2 sm:mt-0">
               <span className="text-xs font-bold flex items-center gap-1.5">
                 <Receipt className="w-4 h-4 text-emerald-400" />
                 <span>Reçu de Paiement Officiel</span>
@@ -1051,7 +1112,7 @@ export default function PaymentsPage({
             </div>
 
             {/* Printable Receipt Content */}
-            <div className="p-6 text-slate-800 space-y-5 text-xs" id="printable-receipt">
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 text-slate-800 space-y-5 text-xs" id="printable-receipt">
               {/* Receipt Header */}
               <div className="flex justify-between items-start border-b border-slate-200 pb-4">
                 <div className="space-y-1">

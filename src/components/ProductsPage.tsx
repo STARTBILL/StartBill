@@ -410,9 +410,16 @@ export default function ProductsPage({
 
       {/* MODAL: ADD / EDIT PRODUCT */}
       {showModal && (
-        <div className="fixed inset-0 bg-secondary-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-lg bg-white p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-secondary-100 pb-3">
+        <div
+          className="fixed inset-0 bg-secondary-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center z-50 p-0 sm:p-4"
+          onClick={() => setShowModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-white shadow-2xl rounded-t-3xl sm:rounded-2xl border border-secondary-200 max-h-[92dvh] sm:max-h-[90vh] flex flex-col overflow-hidden"
+          >
+            <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto mt-2.5 sm:hidden shrink-0" />
+            <div className="flex items-center justify-between border-b border-secondary-100 px-4 sm:px-6 py-3 shrink-0">
               <div className="flex items-center gap-2">
                 <div className="w-7 h-7 rounded-lg bg-primary-50 text-primary-600 flex items-center justify-center font-bold">
                   <Package className="w-4 h-4" />
@@ -424,119 +431,123 @@ export default function ProductsPage({
               <button 
                 type="button"
                 onClick={() => setShowModal(false)} 
-                className="text-secondary-400 hover:text-secondary-700 p-1 rounded-lg"
+                aria-label="Fermer"
+                className="text-secondary-400 hover:text-secondary-700 min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl hover:bg-secondary-100 transition cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
-              <div>
-                <label className="font-bold text-secondary-700 block mb-1">
-                  Nom du produit ou service <span className="text-error-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Ex : Services de consultation, Développement web..."
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  className="w-full bg-secondary-50 border border-secondary-200 rounded-xl px-3.5 py-2 text-secondary-900 font-semibold focus:bg-white focus:border-primary-500 outline-none transition"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden text-xs">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 space-y-3.5">
                 <div>
-                  <label className="font-bold text-secondary-700 block mb-1">Type / Catégorie</label>
-                  <select
-                    value={formData.category}
-                    onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-                    className="w-full bg-secondary-50 border border-secondary-200 rounded-xl px-3 py-2 text-secondary-900 font-medium focus:bg-white transition outline-none"
-                  >
-                    <option value="Service">Service / Prestation</option>
-                    <option value="Consultation">Consultation & Conseil</option>
-                    <option value="Produit">Produit matériel / marchandise</option>
-                    <option value="Forfait">Forfait / Abonnement récurrent</option>
-                    <option value="Formation">Formation & Coaching</option>
-                    <option value="Autre">Autre</option>
-                  </select>
+                  <label className="font-bold text-secondary-700 block mb-1">
+                    Nom du produit ou service <span className="text-error-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ex : Services de consultation, Développement web..."
+                    value={formData.name}
+                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                    className="w-full bg-secondary-50 border border-secondary-200 rounded-xl px-3.5 py-2 text-secondary-900 font-semibold focus:bg-white focus:border-primary-500 outline-none transition"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-secondary-700 block mb-1">Type / Catégorie</label>
+                    <select
+                      value={formData.category}
+                      onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                      className="w-full bg-secondary-50 border border-secondary-200 rounded-xl px-3 py-2 text-secondary-900 font-medium focus:bg-white transition outline-none"
+                    >
+                      <option value="Service">Service / Prestation</option>
+                      <option value="Consultation">Consultation & Conseil</option>
+                      <option value="Produit">Produit matériel / marchandise</option>
+                      <option value="Forfait">Forfait / Abonnement récurrent</option>
+                      <option value="Formation">Formation & Coaching</option>
+                      <option value="Autre">Autre</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-secondary-700 block mb-1">
+                      Prix Unitaire HT ({regionalSettings?.currency || 'CAD'}) <span className="text-error-500">*</span>
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      required
+                      placeholder="0.00"
+                      value={formData.unitPrice}
+                      onKeyDown={(e) => {
+                        if (e.key === '-' || e.key === 'e' || e.key === 'E' || e.key === '+') {
+                          e.preventDefault();
+                        }
+                      }}
+                      onChange={(e) => {
+                        const valStr = e.target.value;
+                        if (valStr.includes('-')) return;
+                        const raw = parseFloat(valStr);
+                        setFormData({ ...formData, unitPrice: isNaN(raw) ? '' : Math.max(0, raw).toString() });
+                      }}
+                      className="w-full bg-secondary-50 border border-secondary-200 rounded-xl px-3 py-2 text-secondary-900 font-bold focus:bg-white focus:border-primary-500 outline-none transition"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-secondary-700 block mb-1">Unité de facturation</label>
+                    <select
+                      value={formData.unit}
+                      onChange={(e) => setFormData({ ...formData, unit: e.target.value })}
+                      className="w-full bg-secondary-50 border border-secondary-200 rounded-xl px-3 py-2 text-secondary-900 font-medium focus:bg-white transition outline-none"
+                    >
+                      <option value="Forfait">Forfait global</option>
+                      <option value="Heure">Par heure (/h)</option>
+                      <option value="Jour">Par jour (/j)</option>
+                      <option value="Unité">À l'unité (/u)</option>
+                      <option value="Mois">Par mois (/mois)</option>
+                      <option value="Projet">Par projet</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-secondary-700 block mb-1">Code référence / SKU</label>
+                    <input
+                      type="text"
+                      placeholder="REF-1001"
+                      value={formData.sku}
+                      onChange={(e) => setFormData({ ...formData, sku: e.target.value })}
+                      className="w-full bg-secondary-50 border border-secondary-200 rounded-xl px-3 py-2 text-secondary-900 font-medium focus:bg-white focus:border-primary-500 outline-none transition"
+                    />
+                  </div>
                 </div>
 
                 <div>
                   <label className="font-bold text-secondary-700 block mb-1">
-                    Prix Unitaire HT ({regionalSettings?.currency || 'CAD'}) <span className="text-error-500">*</span>
+                    Description par défaut
                   </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    required
-                    placeholder="0.00"
-                    value={formData.unitPrice}
-                    onKeyDown={(e) => {
-                      if (e.key === '-' || e.key === 'e' || e.key === 'E' || e.key === '+') {
-                        e.preventDefault();
-                      }
-                    }}
-                    onChange={(e) => {
-                      const valStr = e.target.value;
-                      if (valStr.includes('-')) return;
-                      const raw = parseFloat(valStr);
-                      setFormData({ ...formData, unitPrice: isNaN(raw) ? '' : Math.max(0, raw).toString() });
-                    }}
-                    className="w-full bg-secondary-50 border border-secondary-200 rounded-xl px-3 py-2 text-secondary-900 font-bold focus:bg-white focus:border-primary-500 outline-none transition"
+                  <textarea
+                    rows={2}
+                    placeholder="Cette description apparaîtra automatiquement sur les factures émises..."
+                    value={formData.description}
+                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                    className="w-full bg-secondary-50 border border-secondary-200 rounded-xl px-3 py-2 text-secondary-900 font-medium focus:bg-white focus:border-primary-500 outline-none transition resize-none"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="font-bold text-secondary-700 block mb-1">Unité de facturation</label>
-                  <select
-                    value={formData.unit}
-                    onChange={(e) => setFormData({ ...formData, unit: e.target.value })}
-                    className="w-full bg-secondary-50 border border-secondary-200 rounded-xl px-3 py-2 text-secondary-900 font-medium focus:bg-white transition outline-none"
-                  >
-                    <option value="Forfait">Forfait global</option>
-                    <option value="Heure">Par heure (/h)</option>
-                    <option value="Jour">Par jour (/j)</option>
-                    <option value="Unité">À l'unité (/u)</option>
-                    <option value="Mois">Par mois (/mois)</option>
-                    <option value="Projet">Par projet</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="font-bold text-secondary-700 block mb-1">Code référence / SKU</label>
-                  <input
-                    type="text"
-                    placeholder="REF-1001"
-                    value={formData.sku}
-                    onChange={(e) => setFormData({ ...formData, sku: e.target.value })}
-                    className="w-full bg-secondary-50 border border-secondary-200 rounded-xl px-3 py-2 text-secondary-900 font-medium focus:bg-white focus:border-primary-500 outline-none transition"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="font-bold text-secondary-700 block mb-1">
-                  Description par défaut
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="Cette description apparaîtra automatiquement sur les factures émises..."
-                  value={formData.description}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                  className="w-full bg-secondary-50 border border-secondary-200 rounded-xl px-3 py-2 text-secondary-900 font-medium focus:bg-white focus:border-primary-500 outline-none transition resize-none"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-secondary-100">
+              <div className="shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 px-4 sm:px-6 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] bg-white border-t border-secondary-200">
                 <Button 
                   type="button" 
                   variant="outline" 
                   size="sm" 
                   onClick={() => setShowModal(false)}
+                  className="min-h-[44px] sm:min-h-0 w-full sm:w-auto"
                 >
                   Annuler
                 </Button>
@@ -544,12 +555,13 @@ export default function ProductsPage({
                   type="submit" 
                   variant="primary" 
                   size="sm"
+                  className="min-h-[44px] sm:min-h-0 w-full sm:w-auto text-sm sm:text-xs font-bold"
                 >
                   {editingProduct ? 'Enregistrer les modifications' : 'Ajouter au catalogue'}
                 </Button>
               </div>
             </form>
-          </Card>
+          </div>
         </div>
       )}
 

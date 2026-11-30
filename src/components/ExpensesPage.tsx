@@ -89,6 +89,7 @@ export default function ExpensesPage({
   // Form modal
   const [showModal, setShowModal] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Form fields
   const [formCategory, setFormCategory] = useState(CATEGORIES[0]);
@@ -298,7 +299,8 @@ export default function ExpensesPage({
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formProvider.trim()) return;
+    if (isSubmitting || !formProvider.trim()) return;
+    setIsSubmitting(true);
 
     const amountHtNum = parseFloat(formAmountHt) || 0;
     const tpsNum = parseFloat(formTps) || 0;
@@ -378,6 +380,8 @@ export default function ExpensesPage({
       setShowModal(false);
     } catch {
       triggerToast("Erreur lors de l'enregistrement de la dépense.");
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -453,24 +457,24 @@ export default function ExpensesPage({
   }
 
   return (
-    <div className="flex-1 flex flex-col overflow-y-auto px-4 py-4 md:px-6 md:py-6 pb-20 max-w-6xl mx-auto w-full space-y-5">
+    <div className="flex-1 flex flex-col overflow-y-auto px-4 py-4 md:px-6 md:py-6 pb-24 md:pb-10 max-w-6xl mx-auto w-full space-y-5">
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-200/90 pb-4">
         <div>
           <h1 className="text-xl md:text-2xl font-black text-slate-900 flex items-center gap-2 tracking-tight">
-            <Receipt className="w-6 h-6 text-blue-600" /> Dépenses & Justificatifs
+            <Receipt className="w-6 h-6 text-blue-600 shrink-0" /> Dépenses & Justificatifs
           </h1>
           <p className="text-xs text-slate-500 font-medium mt-0.5">
             Suivi des charges d'entreprise, déductions fiscales TPS/TVQ et archivage des justificatifs.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
           {/* Export CSV */}
           <button
             type="button"
             onClick={handleExportCsv}
-            className="flex items-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs py-2 px-3 rounded-xl border border-slate-200 transition shadow-2xs cursor-pointer"
+            className="flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs min-h-[40px] sm:min-h-0 py-2 px-3 rounded-xl border border-slate-200 transition shadow-2xs cursor-pointer"
             title="Exporter le journal des dépenses en format CSV"
           >
             <Download className="w-3.5 h-3.5 text-slate-500" />
@@ -480,11 +484,12 @@ export default function ExpensesPage({
           {/* Voice Dictation Language Selector & Button */}
           <div className="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200">
             <button
+              type="button"
               onClick={() => {
                 setSpeechLang('fr-CA');
                 if (isListening) toggleVoiceDictation(speechTargetField, 'fr-CA');
               }}
-              className={`px-2 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+              className={`px-2.5 py-1.5 sm:py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
                 speechLang === 'fr-CA' ? 'bg-white text-blue-700 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
               }`}
               title="Dictée en Français Canada (fr-CA)"
@@ -492,11 +497,12 @@ export default function ExpensesPage({
               FR-CA
             </button>
             <button
+              type="button"
               onClick={() => {
                 setSpeechLang('en-CA');
                 if (isListening) toggleVoiceDictation(speechTargetField, 'en-CA');
               }}
-              className={`px-2 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+              className={`px-2.5 py-1.5 sm:py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
                 speechLang === 'en-CA' ? 'bg-white text-blue-700 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
               }`}
               title="Voice Dictation in English Canada (en-CA)"
@@ -506,8 +512,9 @@ export default function ExpensesPage({
           </div>
 
           <button
+            type="button"
             onClick={() => toggleVoiceDictation('notes')}
-            className={`flex items-center gap-1.5 font-extrabold text-xs py-2 px-3 rounded-xl border transition shadow-2xs cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 font-extrabold text-xs min-h-[40px] sm:min-h-0 py-2 px-3 rounded-xl border transition shadow-2xs cursor-pointer ${
               isListening
                 ? 'bg-red-500 text-white border-red-600 animate-pulse'
                 : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
@@ -523,7 +530,7 @@ export default function ExpensesPage({
             variant="primary"
             size="md"
             onClick={openAddModal}
-            className="shadow-sm font-bold"
+            className="shadow-sm font-bold w-full sm:w-auto min-h-[44px] sm:min-h-0"
           >
             <Plus className="w-4 h-4" /> Saisir une dépense
           </Button>
@@ -669,9 +676,69 @@ export default function ExpensesPage({
         />
       ) : (
         <div className="bg-white border border-secondary-200 rounded-2xl overflow-hidden shadow-sm">
-          {/* Scrollable Table View for all screen sizes */}
-          <div className="max-h-[380px] md:max-h-[420px] overflow-y-auto overflow-x-auto">
-            <table className="w-full text-left text-xs min-w-[650px] md:min-w-full">
+          {/* Mobile Cards View */}
+          <div className="md:hidden divide-y divide-secondary-100">
+            {filteredExpenses.map((exp) => (
+              <div
+                key={`mobile-${exp.id}`}
+                onClick={() => setSelectedExpenseDetail(exp)}
+                className="p-4 hover:bg-secondary-50/70 active:bg-secondary-100/60 transition cursor-pointer space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-black text-sm text-secondary-900 truncate">{exp.provider}</span>
+                      {exp.receiptUrl && <Paperclip className="w-3.5 h-3.5 text-primary-500 shrink-0" />}
+                    </div>
+                    <p className="text-[11px] text-secondary-500 font-medium mt-0.5">
+                      {exp.category} · {exp.date}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-black text-sm text-secondary-900 tabular-nums">
+                      $ {exp.total.toLocaleString('fr-CA', { minimumFractionDigits: 2 })}
+                    </div>
+                    <span className="text-[10px] text-emerald-700 font-bold">
+                      {exp.isEligible !== false ? 'Déductible 100%' : 'Partiel'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between pt-1" onClick={(e) => e.stopPropagation()}>
+                  <span className="text-[11px] text-secondary-500 font-medium">{exp.paymentMethod}</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedExpenseDetail(exp)}
+                      aria-label="Voir le détail"
+                      className="min-h-[40px] min-w-[40px] rounded-xl text-secondary-600 hover:bg-secondary-100 inline-flex items-center justify-center"
+                    >
+                      <Eye className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => openEditModal(exp, e)}
+                      aria-label="Modifier"
+                      className="min-h-[40px] min-w-[40px] rounded-xl text-secondary-600 hover:bg-secondary-100 inline-flex items-center justify-center"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => handleDelete(exp, e)}
+                      aria-label="Supprimer"
+                      className="min-h-[40px] min-w-[40px] rounded-xl text-error-600 hover:bg-error-50 inline-flex items-center justify-center"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Table View */}
+          <div className="hidden md:block max-h-[420px] overflow-y-auto overflow-x-auto">
+            <table className="w-full text-left text-xs min-w-full">
               <thead className="sticky top-0 z-10 bg-secondary-50 shadow-sm">
                 <tr>
                   <th className="py-3 px-4 sticky top-0 bg-secondary-50 z-10 border-b border-secondary-200 text-secondary-500 font-bold uppercase text-[10px] tracking-wider">Fournisseur</th>
@@ -712,7 +779,7 @@ export default function ExpensesPage({
                         Admissible 100%
                       </span>
                     </td>
-                    <td className="py-3.5 px-4 text-right font-black text-secondary-900">
+                    <td className="py-3.5 px-4 text-right font-black text-secondary-900 tabular-nums">
                       $ {exp.total.toLocaleString('fr-CA', { minimumFractionDigits: 2 })}
                     </td>
                     <td className="py-3.5 px-4 text-center" onClick={(e) => e.stopPropagation()}>
@@ -755,19 +822,31 @@ export default function ExpensesPage({
       {/* MODAL: VIEW EXPENSE DETAIL */}
       {/* ========================================== */}
       {selectedExpenseDetail && (
-        <div className="fixed inset-0 bg-secondary-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-lg bg-white shadow-2xl rounded-2xl border-secondary-200 p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-secondary-100 pb-3">
+        <div
+          className="fixed inset-0 bg-secondary-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center z-50 p-0 sm:p-4"
+          onClick={() => setSelectedExpenseDetail(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-white shadow-2xl rounded-t-3xl sm:rounded-2xl border border-secondary-200 max-h-[92dvh] sm:max-h-[90vh] flex flex-col overflow-hidden"
+          >
+            <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto mt-2.5 sm:hidden shrink-0" />
+            <div className="flex items-center justify-between border-b border-secondary-100 px-4 sm:px-6 py-3 shrink-0">
               <div className="flex items-center gap-2">
                 <Receipt className="w-4 h-4 text-primary-600" />
                 <h3 className="text-sm font-black text-secondary-900">Détail de la dépense</h3>
               </div>
-              <button onClick={() => setSelectedExpenseDetail(null)} className="text-secondary-400 hover:text-secondary-700">
-                <X className="w-4 h-4" />
+              <button
+                type="button"
+                onClick={() => setSelectedExpenseDetail(null)}
+                aria-label="Fermer"
+                className="text-secondary-400 hover:text-secondary-700 min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl hover:bg-secondary-100 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="space-y-3 text-xs text-secondary-700">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 space-y-3 text-xs text-secondary-700">
               <div className="flex items-center justify-between bg-secondary-50 p-3 rounded-xl border border-secondary-100">
                 <div>
                   <span className="text-[10px] font-bold text-secondary-400 uppercase tracking-wider block">Fournisseur</span>
@@ -775,7 +854,7 @@ export default function ExpensesPage({
                 </div>
                 <div className="text-right">
                   <span className="text-[10px] font-bold text-secondary-400 uppercase tracking-wider block">Montant Total TTC</span>
-                  <span className="text-sm font-black text-primary-700">$ {selectedExpenseDetail.total.toFixed(2)} CAD</span>
+                  <span className="text-sm font-black text-primary-700 tabular-nums">$ {selectedExpenseDetail.total.toFixed(2)} CAD</span>
                 </div>
               </div>
 
@@ -790,11 +869,11 @@ export default function ExpensesPage({
                 </div>
                 <div>
                   <span className="text-[10px] font-bold text-secondary-400 uppercase tracking-wider block">Montant HT</span>
-                  <span className="font-semibold text-secondary-800">$ {(selectedExpenseDetail.amountHt || (selectedExpenseDetail.total / 1.05)).toFixed(2)}</span>
+                  <span className="font-semibold text-secondary-800 tabular-nums">$ {(selectedExpenseDetail.amountHt || (selectedExpenseDetail.total / 1.05)).toFixed(2)}</span>
                 </div>
                 <div>
                   <span className="text-[10px] font-bold text-secondary-400 uppercase tracking-wider block">TPS (5%)</span>
-                  <span className="font-semibold text-secondary-800">$ {(selectedExpenseDetail.tps || (selectedExpenseDetail.total - selectedExpenseDetail.amountHt)).toFixed(2)}</span>
+                  <span className="font-semibold text-secondary-800 tabular-nums">$ {(selectedExpenseDetail.tps || (selectedExpenseDetail.total - selectedExpenseDetail.amountHt)).toFixed(2)}</span>
                 </div>
                 <div>
                   <span className="text-[10px] font-bold text-secondary-400 uppercase tracking-wider block">Mode de paiement</span>
@@ -829,10 +908,19 @@ export default function ExpensesPage({
               )}
             </div>
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-secondary-100">
+            <div className="shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end gap-2 px-4 sm:px-6 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] bg-white border-t border-secondary-200">
+              <Button
+                variant="danger"
+                size="sm"
+                className="min-h-[44px] sm:min-h-0 w-full sm:w-auto"
+                onClick={(e) => handleDelete(selectedExpenseDetail, e)}
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Supprimer
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
+                className="min-h-[44px] sm:min-h-0 w-full sm:w-auto"
                 onClick={(e) => {
                   const exp = selectedExpenseDetail;
                   setSelectedExpenseDetail(null);
@@ -841,15 +929,8 @@ export default function ExpensesPage({
               >
                 <Pencil className="w-3.5 h-3.5 text-secondary-500" /> Modifier
               </Button>
-              <Button
-                variant="danger"
-                size="sm"
-                onClick={(e) => handleDelete(selectedExpenseDetail, e)}
-              >
-                <Trash2 className="w-3.5 h-3.5" /> Supprimer
-              </Button>
             </div>
-          </Card>
+          </div>
         </div>
       )}
 
@@ -857,19 +938,32 @@ export default function ExpensesPage({
       {/* MODAL: ADD / EDIT EXPENSE FORM */}
       {/* ========================================== */}
       {showModal && (
-        <div className="fixed inset-0 bg-secondary-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-lg bg-white shadow-2xl rounded-2xl border-secondary-200 p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-secondary-100 pb-3">
+        <div
+          className="fixed inset-0 bg-secondary-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center z-50 p-0 sm:p-4"
+          onClick={() => !isSubmitting && setShowModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-white shadow-2xl rounded-t-3xl sm:rounded-2xl border border-secondary-200 max-h-[92dvh] sm:max-h-[90vh] flex flex-col overflow-hidden"
+          >
+            <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto mt-2.5 sm:hidden shrink-0" />
+            <div className="flex items-center justify-between border-b border-secondary-100 px-4 sm:px-6 py-3 shrink-0">
               <h3 className="text-sm font-black text-secondary-900 flex items-center gap-2">
                 <Receipt className="w-4 h-4 text-primary-600" />
                 {editingExpense ? 'Modifier la dépense' : 'Saisir une nouvelle dépense'}
               </h3>
-              <button onClick={() => setShowModal(false)} className="text-secondary-400 hover:text-secondary-700">
-                <X className="w-4 h-4" />
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                aria-label="Fermer"
+                className="text-secondary-400 hover:text-secondary-700 min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl hover:bg-secondary-100 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleFormSubmit} className="space-y-3.5 text-left">
+            <form onSubmit={handleFormSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden text-left">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 space-y-3.5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
                   <label className="text-[10px] font-bold text-secondary-500 uppercase tracking-wider">
@@ -1210,17 +1304,31 @@ export default function ExpensesPage({
                   </label>
                 )}
               </div>
+              </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-secondary-100">
-                <Button type="button" variant="outline" size="sm" onClick={() => setShowModal(false)}>
+              <div className="shrink-0 px-4 sm:px-6 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] bg-white border-t border-secondary-200 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isSubmitting}
+                  onClick={() => setShowModal(false)}
+                  className="min-h-[44px] sm:min-h-0 w-full sm:w-auto"
+                >
                   Annuler
                 </Button>
-                <Button type="submit" variant="primary" size="sm">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  isLoading={isSubmitting}
+                  className="min-h-[44px] sm:min-h-0 w-full sm:w-auto text-sm sm:text-xs font-bold"
+                >
                   {editingExpense ? 'Mettre à jour' : 'Enregistrer la dépense'}
                 </Button>
               </div>
             </form>
-          </Card>
+          </div>
         </div>
       )}
 

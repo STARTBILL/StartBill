@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   FileText, 
   Search, 
@@ -24,10 +24,11 @@ import {
   Share2,
   Send,
   MessageCircle,
-  Smartphone
+  Smartphone,
+  Wallet
 } from 'lucide-react';
 import { Invoice, InvoiceStatus, Client, ScreenId, ProductItem } from '../types';
-import { isInvoiceOverdue } from '../lib/paymentStatus';
+import { isInvoiceOverdue, getPaymentSectionStatus } from '../lib/paymentStatus';
 import { calculateTaxes } from './DeviceSimulator';
 import { getRegionalTaxConfig, calculateRegionalTaxes, CANADIAN_PROVINCES, TaxRegion } from '../lib/regionalTaxes';
 import { REGIONS } from '../data/regions';
@@ -43,6 +44,7 @@ import { EmptyState } from './ui/EmptyState';
 import { ErrorState } from './ui/ErrorState';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { Menu } from './ui/Menu';
+import PaymentsPage from './PaymentsPage';
 
 interface InvoicesPageProps {
   invoices: Invoice[];
@@ -63,6 +65,9 @@ interface InvoicesPageProps {
   currentScreen: ScreenId;
   initialClientFilter?: string;
   activeCompany?: any;
+  onRecordPayment?: (invoiceId: string, amount: number, paymentMethod: string, paymentDate: string, reference?: string) => void | Promise<void>;
+  currencySymbol?: string;
+  companyName?: string;
 }
 
 export default function InvoicesPage({
@@ -83,8 +88,24 @@ export default function InvoicesPage({
   setSelectedInvoiceId,
   currentScreen,
   initialClientFilter = '',
-  activeCompany
+  activeCompany,
+  onRecordPayment,
+  currencySymbol,
+  companyName
 }: InvoicesPageProps) {
+  // Unified workspace tab: Factures vs Paiements & Encaissements
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'invoices' | 'payments'>(
+    currentScreen === 'payments' ? 'payments' : 'invoices'
+  );
+
+  useEffect(() => {
+    if (currentScreen === 'payments') {
+      setActiveWorkspaceTab('payments');
+    } else if (currentScreen === 'invoices') {
+      setActiveWorkspaceTab('invoices');
+    }
+  }, [currentScreen]);
+
   // Local state for list
   const [searchQuery, setSearchQuery] = useState('');
   const [statusTab, setStatusTab] = useState<'Toutes' | 'Envoyées' | 'Payées' | 'En retard' | 'Brouillons'>('Toutes');
@@ -911,7 +932,7 @@ export default function InvoicesPage({
                   </div>
 
                   <div className="bg-blue-50 border border-blue-100 rounded-xl p-3 text-[11px] text-blue-800">
-                    L'envoi marquera la facture comme envoyée (dans la section <strong>Paiements</strong>, elle apparaîtra sous <strong>Non payé</strong> ou <strong>En retard</strong> selon la date d'échéance).
+                    L'envoi marquera la facture comme envoyée (dans l'onglet <strong>Paiements &amp; Encaissements</strong>, elle apparaîtra sous <strong>Non payé</strong> ou <strong>En retard</strong> selon la date d'échéance).
                   </div>
                 </div>
               ) : sendChannel === 'whatsapp' ? (
@@ -1081,19 +1102,26 @@ export default function InvoicesPage({
     );
   }
 
+  // Count open / unpaid invoices for the Paiements & Encaissements tab badge
+  const pendingPaymentsCount = invoices.filter((inv) => {
+    const st = getPaymentSectionStatus(inv);
+    return st !== 'Payé';
+  }).length;
+
   // ==========================================
-  // MAIN VIEW: INVOICES LIST PAGE
+  // MAIN VIEW: FACTURES & PAIEMENTS UNIFIED WORKSPACE
   // ==========================================
   return (
-    <div className="flex-1 flex flex-col overflow-y-auto px-4 py-4 md:px-6 md:py-6 pb-20 max-w-6xl mx-auto w-full space-y-5">
+    <div className="flex-1 flex flex-col overflow-y-auto px-4 py-4 md:px-6 md:py-6 pb-24 max-w-7xl mx-auto w-full space-y-5">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-secondary-200 pb-3">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-secondary-200 pb-4">
         <div>
-          <h1 className="text-xl md:text-2xl font-black text-secondary-900 flex items-center gap-2 tracking-tight">
-            <FileText className="w-6 h-6 text-primary-600" /> Factures
+          <h1 className="text-xl md:text-2xl font-black text-secondary-900 flex items-center gap-2.5 tracking-tight">
+            <FileText className="w-6 h-6 text-primary-600" />
+            <span>Factures &amp; Paiements</span>
           </h1>
-          <p className="text-xs text-secondary-500 font-medium mt-0.5">
-            Suivi des factures clients, taxes canadiennes et encaissements.
+          <p className="text-xs text-secondary-500 font-medium mt-1">
+            Gestion des factures clients, taxes canadiennes, suivi des encaissements et reçus officiels.
           </p>
         </div>
 
@@ -1102,57 +1130,118 @@ export default function InvoicesPage({
           variant="primary"
           size="md"
           onClick={() => openNewInvoiceModal()}
-          className="shadow-sm"
+          className="shadow-sm min-h-[42px]"
         >
           <Plus className="w-4 h-4" /> Nouvelle facture
         </Button>
       </div>
 
-      {/* Filter and Search controls */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-        <div className="flex-1">
-          <Input
-            id="input-search-invoices-page"
-            placeholder="Rechercher par numéro de facture ou nom de client..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            icon={<Search className="w-4 h-4 stroke-[1.75]" />}
-          />
-        </div>
+      {/* Unified Workspace Switcher: Factures | Paiements & Encaissements */}
+      <div className="inline-flex w-full sm:w-auto p-1 bg-slate-100 border border-slate-200/80 rounded-2xl gap-1">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveWorkspaceTab('invoices');
+            if (currentScreen !== 'invoices') setScreen('invoices');
+          }}
+          className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition min-h-[42px] cursor-pointer ${
+            activeWorkspaceTab === 'invoices'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <FileText className={`w-4 h-4 ${activeWorkspaceTab === 'invoices' ? 'text-blue-600' : 'text-slate-400'}`} />
+          <span>Factures</span>
+          <span className={`px-2 py-0.5 text-[10px] rounded-full font-extrabold tabular-nums ${
+            activeWorkspaceTab === 'invoices' ? 'bg-blue-50 text-blue-700' : 'bg-slate-200/70 text-slate-600'
+          }`}>
+            {invoices.length}
+          </span>
+        </button>
 
-        {/* Client filter select */}
-        {clients.length > 0 && (
-          <div className="w-full sm:w-56">
-            <select
-              value={selectedClientFilter}
-              onChange={(e) => setSelectedClientFilter(e.target.value)}
-              className="w-full text-xs bg-white border border-secondary-200 rounded-xl py-2 px-3 outline-none focus:border-primary-500 font-semibold text-secondary-700 transition"
-            >
-              <option value="">Tous les clients</option>
-              {clients.map(cli => (
-                <option key={cli.id} value={cli.name}>{cli.name}</option>
-              ))}
-            </select>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveWorkspaceTab('payments');
+            if (currentScreen !== 'payments') setScreen('payments');
+          }}
+          className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition min-h-[42px] cursor-pointer ${
+            activeWorkspaceTab === 'payments'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Wallet className={`w-4 h-4 ${activeWorkspaceTab === 'payments' ? 'text-blue-600' : 'text-slate-400'}`} />
+          <span>Paiements &amp; Encaissements</span>
+          {pendingPaymentsCount > 0 && (
+            <span className={`px-2 py-0.5 text-[10px] rounded-full font-extrabold tabular-nums ${
+              activeWorkspaceTab === 'payments' ? 'bg-amber-100 text-amber-800' : 'bg-amber-100/80 text-amber-700'
+            }`}>
+              {pendingPaymentsCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {activeWorkspaceTab === 'payments' ? (
+        <PaymentsPage
+          embedded
+          invoices={invoices}
+          clients={clients}
+          onRecordPayment={onRecordPayment || (async () => {})}
+          triggerToast={triggerToast}
+          setScreen={setScreen}
+          setSelectedInvoiceId={(id) => setSelectedInvoiceId(id)}
+          currencySymbol={currencySymbol || regionalCurrencySymbol}
+          companyName={companyName || activeCompany?.companyName || 'Mon Entreprise Inc.'}
+        />
+      ) : (
+        <>
+          {/* Filter and Search controls */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+            <div className="flex-1">
+              <Input
+                id="input-search-invoices-page"
+                placeholder="Rechercher par numéro de facture ou nom de client..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                icon={<Search className="w-4 h-4 stroke-[1.75]" />}
+              />
+            </div>
+
+            {/* Client filter select */}
+            {clients.length > 0 && (
+              <div className="w-full sm:w-56">
+                <select
+                  value={selectedClientFilter}
+                  onChange={(e) => setSelectedClientFilter(e.target.value)}
+                  className="w-full text-xs bg-white border border-secondary-200 rounded-xl py-2 px-3 outline-none focus:border-primary-500 font-semibold text-secondary-700 transition"
+                >
+                  <option value="">Tous les clients</option>
+                  {clients.map(cli => (
+                    <option key={cli.id} value={cli.name}>{cli.name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
-        )}
-      </div>
 
-      {/* Status Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-        {(['Toutes', 'Envoyées', 'Payées', 'En retard', 'Brouillons'] as const).map((tab) => (
-          <button
-            key={tab}
-            onClick={() => setStatusTab(tab)}
-            className={`text-[11px] font-semibold px-3 py-1.5 rounded-xl transition border whitespace-nowrap ${
-              statusTab === tab
-                ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
-                : 'bg-white text-secondary-600 border-secondary-200 hover:bg-secondary-50'
-            }`}
-          >
-            {tab}
-          </button>
-        ))}
-      </div>
+          {/* Status Tabs */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+            {(['Toutes', 'Envoyées', 'Payées', 'En retard', 'Brouillons'] as const).map((tab) => (
+              <button
+                key={tab}
+                onClick={() => setStatusTab(tab)}
+                className={`text-[11px] font-semibold px-3 py-1.5 rounded-xl transition border whitespace-nowrap ${
+                  statusTab === tab
+                    ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+                    : 'bg-white text-secondary-600 border-secondary-200 hover:bg-secondary-50'
+                }`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
 
       {/* Invoices List / Table */}
       {filteredInvoices.length === 0 ? (
@@ -1319,24 +1408,39 @@ export default function InvoicesPage({
           </div>
         </div>
       )}
+        </>
+      )}
 
       {/* ========================================== */}
       {/* MODAL: FORM CREATION / EDIT INVOICE */}
       {/* ========================================== */}
       {showModal && (
-        <div className="fixed inset-0 bg-secondary-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <Card className="w-full max-w-2xl bg-white shadow-2xl rounded-2xl border-secondary-200 p-6 space-y-4 max-h-[90vh] flex flex-col">
-            <div className="flex items-center justify-between border-b border-secondary-100 pb-3 flex-shrink-0">
+        <div
+          className="fixed inset-0 bg-secondary-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center z-50 p-0 sm:p-4"
+          onClick={() => setShowModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl bg-white shadow-2xl rounded-t-3xl sm:rounded-2xl border border-secondary-200 max-h-[92dvh] sm:max-h-[90vh] flex flex-col overflow-hidden"
+          >
+            <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto mt-2.5 sm:hidden shrink-0" />
+            <div className="flex items-center justify-between border-b border-secondary-100 px-4 sm:px-6 py-3 flex-shrink-0">
               <h3 className="text-sm font-black text-secondary-900 flex items-center gap-2">
                 <FileText className="w-4 h-4 text-primary-600" />
                 {isEditing ? `Modifier Facture ${editingId}` : `Créer une Facture (${editingId})`}
               </h3>
-              <button onClick={() => setShowModal(false)} className="text-secondary-400 hover:text-secondary-700">
-                <X className="w-4 h-4" />
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                aria-label="Fermer"
+                className="text-secondary-400 hover:text-secondary-700 min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl hover:bg-secondary-100 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveInvoiceSubmit} className="overflow-y-auto flex-1 space-y-4 pr-1 text-left">
+            <form onSubmit={handleSaveInvoiceSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden text-left">
+              <div className="overflow-y-auto overscroll-contain flex-1 min-h-0 px-4 sm:px-6 py-4 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
                   <label className="text-[10px] font-bold text-secondary-500 uppercase tracking-wider">
@@ -1631,17 +1735,29 @@ export default function InvoicesPage({
                   <span className="text-primary-700">{regionalTaxCalc.total.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} {regionalCurrencySymbol} {invCurrency}</span>
                 </div>
               </div>
+              </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-secondary-100 flex-shrink-0">
-                <Button type="button" variant="outline" size="sm" onClick={() => setShowModal(false)}>
+              <div className="shrink-0 px-4 sm:px-6 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] bg-white border-t border-secondary-200 flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowModal(false)}
+                  className="min-h-[44px] sm:min-h-0 w-full sm:w-auto"
+                >
                   Annuler
                 </Button>
-                <Button type="submit" variant="primary" size="sm">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  className="min-h-[44px] sm:min-h-0 w-full sm:w-auto text-sm sm:text-xs font-bold"
+                >
                   {isEditing ? 'Mettre à jour' : 'Enregistrer la facture'}
                 </Button>
               </div>
             </form>
-          </Card>
+          </div>
         </div>
       )}
 

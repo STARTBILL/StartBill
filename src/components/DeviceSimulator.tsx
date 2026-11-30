@@ -3,7 +3,6 @@ import {
   Home,
   FileText,
   CreditCard,
-  Wallet,
   BarChart3,
   MoreHorizontal,
   Search,
@@ -69,7 +68,6 @@ import ClientsPage from './ClientsPage';
 import InvoicesPage from './InvoicesPage';
 import ExpensesPage from './ExpensesPage';
 import ProductsPage from './ProductsPage';
-import PaymentsPage from './PaymentsPage';
 import ReportsPage from './ReportsPage';
 import NotificationsPage from './NotificationsPage';
 import LoginPage from './LoginPage';
@@ -1202,10 +1200,9 @@ export default function DeviceSimulator({
           <nav className="space-y-1.5">
             {[
               { id: 'dashboard' as ScreenId, label: 'Dashboard', sublabel: "Vue d'ensemble", icon: Home, isPublic: false },
-              { id: 'invoices' as ScreenId, label: 'Factures', sublabel: 'Créer, gérer, suivre', icon: FileText, isPublic: false },
+              { id: 'invoices' as ScreenId, label: 'Factures & Paiements', sublabel: 'Facturation & encaissements', icon: FileText, isPublic: false },
               { id: 'clients' as ScreenId, label: 'Clients', sublabel: 'Gestion des clients', icon: UserPlus, isPublic: false },
               { id: 'products' as ScreenId, label: 'Produits & Services', sublabel: 'Articles et catalogues', icon: Package, isPublic: false },
-              { id: 'payments' as ScreenId, label: 'Paiements', sublabel: 'Encaissements', icon: Wallet, isPublic: false },
               { id: 'expenses' as ScreenId, label: 'Dépenses', sublabel: 'Gestion des dépenses', icon: CreditCard, isPublic: false },
               { id: 'reports' as ScreenId, label: 'Rapports & Analyses', sublabel: 'Rapports détaillés', icon: BarChart3, isPublic: false },
               { id: 'financial_health' as ScreenId, label: 'Santé financière', sublabel: 'Score et analyse', icon: TrendingUp, isPublic: false },
@@ -1219,7 +1216,7 @@ export default function DeviceSimulator({
             ].map((item) => {
               const Icon = item.icon;
               const isSelected = currentScreen === item.id || 
-                (item.id === 'invoices' && currentScreen === 'invoice_detail') ||
+                (item.id === 'invoices' && (currentScreen === 'invoice_detail' || currentScreen === 'payments')) ||
                 (item.id === 'expenses' && (currentScreen === 'expense_detail' || currentScreen === 'add_expense')) ||
                 (item.id === 'financial_health' && ['financial_alerts', 'financial_trends', 'financial_forecasts', 'financial_history'].includes(currentScreen));
 
@@ -1494,12 +1491,11 @@ export default function DeviceSimulator({
               <span className="text-slate-300">/</span>
               <h2 className="text-sm font-black text-slate-800 uppercase tracking-wider">
                 {currentScreen === 'dashboard' ? 'Tableau de bord' :
-                 currentScreen === 'invoices' ? 'Factures & Devis' :
+                 (currentScreen === 'invoices' || currentScreen === 'payments' || currentScreen === 'invoice_detail') ? 'Factures & Paiements' :
                  currentScreen === 'expenses' ? 'Dépenses & Reçus' :
                  currentScreen === 'clients' ? 'Clients & CRM' :
                  currentScreen === 'reports' ? 'Rapports & Statistiques' :
                  currentScreen === 'products' ? 'Produits & Services' :
-                 currentScreen === 'payments' ? 'Paiements & Encaissements' :
                  currentScreen === 'tax_prep' ? 'Déclarations & Taxes' :
                  currentScreen === 'financial_alerts' ? 'Alertes & Trésorerie' :
                  currentScreen === 'pricing' ? 'Forfaits & Abonnements' :
@@ -1702,9 +1698,9 @@ export default function DeviceSimulator({
         )}
 
         {/* ======================================= */}
-        {/* SCREEN 2: FACTURES */}
+        {/* SCREEN 2: FACTURES & PAIEMENTS (UNIFIÉ) */}
         {/* ======================================= */}
-        {currentScreen === 'invoices' && (
+        {(currentScreen === 'invoices' || currentScreen === 'payments') && (
           <InvoicesPage
             invoices={activeInvoicesList}
             clients={activeClientsList}
@@ -1731,6 +1727,9 @@ export default function DeviceSimulator({
             onDeleteInvoice={async (id) => {
               await onDeleteInvoice(id);
             }}
+            onRecordPayment={handleRecordPayment}
+            currencySymbol={regionalSettings?.currencySymbol || '$'}
+            companyName={companyName}
             triggerToast={triggerToast}
             setScreen={setScreen}
             selectedInvoiceId={selectedInvoiceId}
@@ -2124,7 +2123,7 @@ export default function DeviceSimulator({
         {/* SCREEN 4: AJOUTER DÉPENSE */}
         {/* ======================================= */}
         {currentScreen === 'add_expense' && (
-          <form onSubmit={handleCreateExpenseSubmit} className="flex-1 flex flex-col overflow-y-auto px-4 py-3 pb-20">
+          <form onSubmit={handleCreateExpenseSubmit} className="flex-1 flex flex-col min-h-0 overflow-y-auto px-4 py-3 pb-28 md:pb-8">
             <div className="flex items-center justify-between mb-4">
               <button
                 type="button"
@@ -2415,12 +2414,14 @@ export default function DeviceSimulator({
               </div>
             </div>
 
-            <button
-              type="submit"
-              className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold py-2.5 px-4 rounded-xl shadow-md text-center transition w-full"
-            >
-              {isEditingExpense ? 'Enregistrer les modifications' : 'Enregistrer'}
-            </button>
+            <div className="sticky bottom-[56px] md:bottom-0 z-30 -mx-4 px-4 py-3 bg-slate-50/95 backdrop-blur-sm border-t border-slate-200 mt-4">
+              <button
+                type="submit"
+                className="bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white text-sm sm:text-xs font-bold min-h-[44px] py-2.5 px-4 rounded-xl shadow-md text-center transition w-full cursor-pointer"
+              >
+                {isEditingExpense ? 'Enregistrer les modifications' : 'Enregistrer la dépense'}
+              </button>
+            </div>
           </form>
         )}
 
@@ -3080,22 +3081,6 @@ export default function DeviceSimulator({
         )}
 
         {/* ======================================= */}
-        {/* SCREEN: PAIEMENTS & ENCAISSEMENTS (MODULE 5) */}
-        {/* ======================================= */}
-        {currentScreen === 'payments' && (
-          <PaymentsPage
-            invoices={activeInvoicesList}
-            clients={activeClientsList}
-            onRecordPayment={handleRecordPayment}
-            triggerToast={triggerToast}
-            setScreen={setScreen}
-            setSelectedInvoiceId={setSelectedInvoiceId}
-            currencySymbol={regionalSettings?.currencySymbol || '$'}
-            companyName={companyName}
-          />
-        )}
-
-        {/* ======================================= */}
         {/* SCREEN: RAPPORTS & ANALYSES (MODULE 7) */}
         {/* ======================================= */}
         {currentScreen === 'reports' && (
@@ -3352,7 +3337,7 @@ export default function DeviceSimulator({
                 setShowPlusMenu(false);
               }}
               className={`flex-1 flex flex-col items-center justify-center gap-0.5 text-[9px] font-medium transition ${
-                currentScreen === 'invoices' || currentScreen === 'invoice_detail' ? 'text-blue-600' : 'text-slate-400 hover:text-slate-600'
+                currentScreen === 'invoices' || currentScreen === 'payments' || currentScreen === 'invoice_detail' ? 'text-blue-600' : 'text-slate-400 hover:text-slate-600'
               }`}
             >
               <FileText className="w-4 h-4" />
@@ -4103,7 +4088,7 @@ export default function DeviceSimulator({
                 <div className="bg-blue-50 border border-blue-100 rounded-xl p-2.5 flex gap-2">
                   <AlertCircle className="w-4 h-4 text-blue-600 flex-shrink-0 mt-0.5" />
                   <p className="text-[11px] text-blue-800 leading-normal">
-                    L'envoi mettra à jour l'état de la facture en <strong>Envoyée</strong> (dans la section <strong>Paiements</strong>, elle apparaîtra sous <strong>Non payé</strong> ou <strong>En retard</strong> selon l'échéance).
+                    L'envoi mettra à jour l'état de la facture en <strong>Envoyée</strong> (dans l'onglet <strong>Paiements &amp; Encaissements</strong>, elle apparaîtra sous <strong>Non payé</strong> ou <strong>En retard</strong> selon l'échéance).
                   </p>
                 </div>
               </div>
