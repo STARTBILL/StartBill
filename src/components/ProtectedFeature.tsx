@@ -6,6 +6,7 @@ import UpgradePrompt from './UpgradePrompt';
 export interface ProtectedFeatureProps {
   plan?: UserPlan;
   feature?: FeatureKey | string;
+  currentPlan?: UserPlan;
   children: React.ReactNode;
   fallback?: React.ReactNode;
   onUpgradeClick?: () => void;
@@ -15,6 +16,7 @@ export interface ProtectedFeatureProps {
 export const ProtectedFeature: React.FC<ProtectedFeatureProps> = ({
   plan,
   feature,
+  currentPlan,
   children,
   fallback,
   onUpgradeClick,
@@ -22,8 +24,15 @@ export const ProtectedFeature: React.FC<ProtectedFeatureProps> = ({
 }) => {
   const { user, userPlan } = useAuth();
 
-  // Use current user's plan from AuthContext or fallback to 'free'
-  const activePlan: UserPlan = user?.plan || userPlan || 'free';
+  let storedPlan: UserPlan | null = null;
+  try {
+    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('startbill_user_plan') : null;
+    if (saved === 'free' || saved === 'start' || saved === 'pro' || saved === 'enterprise') {
+      storedPlan = saved;
+    }
+  } catch {}
+
+  const activePlan: UserPlan = currentPlan || user?.plan || userPlan || storedPlan || 'free';
   const canAccess = checkFeatureAccess(activePlan, feature, plan);
 
   if (!canAccess) {
@@ -33,7 +42,8 @@ export const ProtectedFeature: React.FC<ProtectedFeatureProps> = ({
     return (
       <UpgradePrompt 
         feature={feature} 
-        plan={plan} 
+        plan={plan}
+        currentPlan={activePlan}
         onUpgradeClick={onUpgradeClick}
         compact={compact}
       />

@@ -96,11 +96,25 @@ export default function App() {
     writeScopedCache('clients', activeScopeRef.current, clients);
   }, [clients]);
 
+  const extractDeepLinkedInvoiceId = (): string | null => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const queryInv = params.get('invoice');
+      if (queryInv && queryInv.trim()) return queryInv.trim();
+      const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+      if (rawHash.startsWith('invoice-')) {
+        return decodeURIComponent(rawHash.slice('invoice-'.length)).trim() || null;
+      }
+    } catch {}
+    return null;
+  };
+
   // Active Screen ID with persistence across page refresh
   const [currentScreen, setCurrentScreen] = useState<ScreenId>(() => {
     try {
+      if (extractDeepLinkedInvoiceId()) return 'invoice_detail';
       const hash = window.location.hash.replace(/^#\/?/, '').trim() as ScreenId;
-      if (hash) return hash;
+      if (hash && !hash.startsWith('invoice-')) return hash;
       const saved = localStorage.getItem('startbill_active_screen') as ScreenId;
       if (saved) return saved;
     } catch {}
@@ -124,10 +138,16 @@ export default function App() {
     } catch {}
   }, [currentScreen]);
 
-  // Synchronize browser back/forward buttons with active screen
+  // Synchronize browser back/forward buttons and invoice deep-links
   useEffect(() => {
     const handleHashChange = () => {
       try {
+        const linkedInv = extractDeepLinkedInvoiceId();
+        if (linkedInv) {
+          setSelectedInvoiceId(linkedInv);
+          setCurrentScreen('invoice_detail');
+          return;
+        }
         const hash = window.location.hash.replace(/^#\/?/, '').trim() as ScreenId;
         if (hash && hash !== currentScreen) {
           setCurrentScreen(hash);
@@ -139,7 +159,7 @@ export default function App() {
   }, [currentScreen]);
 
   // Selected sub items for detail screens
-  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(() => extractDeepLinkedInvoiceId());
   const [selectedExpenseId, setSelectedExpenseId] = useState<string | null>(null);
 
   const subscribeToUserData = useCallback((uid: string, registeredRegion: 'canada' | 'afrique' | 'haiti') => {

@@ -33,7 +33,7 @@ import { calculateTaxes } from './DeviceSimulator';
 import { getRegionalTaxConfig, calculateRegionalTaxes, CANADIAN_PROVINCES, TaxRegion } from '../lib/regionalTaxes';
 import { REGIONS } from '../data/regions';
 import { DEFAULT_PRODUCTS_CANADA } from '../data/defaultProducts';
-import { downloadInvoicePdf, stripEmojis } from '../lib/pdfGenerator';
+import { downloadInvoicePdf, generateInvoicePdfFile, triggerBlobDownload, stripEmojis } from '../lib/pdfGenerator';
 import { createInvoiceOnlinePayment } from '../lib/stripeService';
 import { StartBillLogo } from './common/StartBillLogo';
 import { Button } from './ui/Button';
@@ -240,45 +240,105 @@ export default function InvoicesPage({
     setShowModal(true);
   };
 
+  const getInvoiceDirectUrl = (invId: string) =>
+    `${window.location.origin}/?invoice=${encodeURIComponent(invId)}`;
+
+  const sendInvoiceByEmailWithPdf = async (
+    inv: Invoice,
+    recipient: string,
+    subject: string,
+    messageBody: string
+  ) => {
+    let generated: Awaited<ReturnType<typeof generateInvoicePdfFile>> | null = null;
+    try {
+      generated = await generateInvoicePdfFile({
+        invoiceId: inv.id,
+        elementId: 'printable-invoice-content',
+        invoice: inv,
+        companyName: activeCompany?.companyName || companyName,
+      });
+    } catch (err) {
+      console.warn('PDF generation notice before email:', err);
+    }
+
+    if (generated && typeof navigator !== 'undefined' && navigator.share && navigator.canShare) {
+      try {
+        if (navigator.canShare({ files: [generated.file] })) {
+          await navigator.share({
+            files: [generated.file],
+            title: subject,
+            text: messageBody,
+          });
+          triggerToast(`Facture ${inv.id} partagée avec le PDF ${generated.fileName} joint !`);
+          return;
+        }
+      } catch (shareErr: any) {
+        if (shareErr?.name === 'AbortError') {
+          throw shareErr;
+        }
+      }
+    }
+
+    if (generated) {
+      triggerBlobDownload(generated.blob, generated.fileName);
+    }
+
+    const to = recipient.trim();
+    const subj = encodeURIComponent(subject || `Facture #${inv.id}`);
+    const pdfNotice = generated
+      ? `\n\n[Pièce jointe PDF téléchargée : ${generated.fileName} — pensez à l'ajouter au courriel]`
+      : '';
+    const body = encodeURIComponent(`${messageBody}${pdfNotice}`);
+    window.open(`mailto:${to}?subject=${subj}&body=${body}`, '_blank');
+    triggerToast(
+      generated
+        ? `PDF ${generated.fileName} téléchargé et messagerie ouverte pour l'envoi à ${to || 'votre client'} !`
+        : `Ouverture de votre messagerie pour la facture ${inv.id}...`
+    );
+  };
+
   // Multi-channel invoice sharing handlers (WhatsApp, Email, Facebook, Direct Link)
   const handleShareWhatsApp = (inv: Invoice, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     const clientObj = clients.find(c => c.name === inv.clientName);
     const clientPhone = clientObj?.phone ? clientObj.phone.replace(/[^0-9]/g, '') : '';
+    const invoiceUrl = getInvoiceDirectUrl(inv.id);
     const text = encodeURIComponent(
-      `Bonjour ${inv.clientName},\n\nVoici votre facture #${inv.id} d'un montant de ${inv.total.toFixed(2)} $ CAD émise par StartBill.\nÉchéance : ${inv.dueDate || inv.date}.\n\nMerci de procéder au règlement.`
+      `Bonjour ${inv.clientName},\n\nVoici votre facture #${inv.id} d'un montant de ${inv.total.toFixed(2)} $ CAD émise par ${activeCompany?.companyName || companyName || 'StartBill'}.\nÉchéance : ${inv.dueDate || inv.date}.\n\nConsultez votre facture en ligne : ${invoiceUrl}\n\nMerci de procéder au règlement.`
     );
     const url = clientPhone 
       ? `https://api.whatsapp.com/send?phone=${clientPhone}&text=${text}` 
       : `https://api.whatsapp.com/send?text=${text}`;
     window.open(url, '_blank');
-    triggerToast(`Ouverture de WhatsApp pour la facture ${inv.id}...`);
+    triggerToast(`Ouverture de WhatsApp avec le lien direct de la facture ${inv.id}...`);
   };
 
-  const handleShareEmail = (inv: Invoice, e?: React.MouseEvent) => {
+  const handleShareEmail = async (inv: Invoice, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     const clientObj = clients.find(c => c.name === inv.clientName);
     const to = clientObj?.email || '';
-    const subject = encodeURIComponent(`Facture #${inv.id} - ${inv.clientName}`);
-    const body = encodeURIComponent(
-      `Bonjour ${inv.clientName},\n\nVeuillez trouver le récapitulatif de votre facture #${inv.id} d'un montant de ${inv.total.toFixed(2)} $ CAD.\nDate d'échéance : ${inv.dueDate || inv.date}.\n\nCordialement,\nStartBill Facturation`
-    );
-    window.open(`mailto:${to}?subject=${subject}&body=${body}`, '_blank');
-    triggerToast(`Ouverture de votre messagerie pour la facture ${inv.id}...`);
+    const subject = `Facture #${inv.id} - ${inv.clientName}`;
+    const body = `Bonjour ${inv.clientName},\n\nVeuillez trouver ci-joint le PDF de votre facture #${inv.id} d'un montant de ${inv.total.toFixed(2)} $ CAD.\nDate d'échéance : ${inv.dueDate || inv.date}.\n\nCordialement,\n${activeCompany?.companyName || companyName || 'StartBill Facturation'}`;
+    try {
+      await sendInvoiceByEmailWithPdf(inv, to, subject, body);
+    } catch {}
   };
 
   const handleShareSms = async (inv: Invoice, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     const clientObj = clients.find(c => c.name === inv.clientName);
     const clientPhone = clientObj?.phone ? clientObj.phone.replace(/[^0-9]/g, '') : '';
+    const invoiceUrl = getInvoiceDirectUrl(inv.id);
     const text = encodeURIComponent(
-      `Bonjour ${inv.clientName}, voici votre facture #${inv.id} d'un montant de ${inv.total.toFixed(2)} $ CAD émise par StartBill. Échéance : ${inv.dueDate || inv.date}. Merci de votre règlement.`
+      `Bonjour ${inv.clientName}, voici le lien de votre facture #${inv.id} (${inv.total.toFixed(2)} $ CAD) : ${invoiceUrl} (Échéance : ${inv.dueDate || inv.date}).`
     );
     const url = clientPhone ? `sms:${clientPhone}?body=${text}` : `sms:?body=${text}`;
     window.open(url, '_blank');
     try {
-      await onUpdateInvoiceStatus(inv.id, 'Envoyée');
-      triggerToast(`Ouverture de l'application SMS pour la facture ${inv.id}...`);
+      if (inv.status !== 'Payée' && inv.status !== 'paid' && inv.status !== 'Partiellement payée' && inv.status !== 'partial') {
+        await onUpdateInvoiceStatus(inv.id, 'Envoyée');
+      }
+      triggerToast(`SMS ouvert avec le lien direct de la facture ${inv.id}...`);
     } catch {
       triggerToast("Erreur lors de la mise à jour du statut de la facture.");
     }
@@ -287,14 +347,14 @@ export default function InvoicesPage({
   const handleShareFacebook = (inv: Invoice, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     const shareText = encodeURIComponent(`Facture #${inv.id} pour ${inv.clientName} - Montant : ${inv.total.toFixed(2)} $ CAD`);
-    const shareUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(window.location.origin)}&quote=${shareText}`;
+    const shareUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(getInvoiceDirectUrl(inv.id))}&quote=${shareText}`;
     window.open(shareUrl, '_blank');
     triggerToast('Ouverture du partage Facebook...');
   };
 
   const handleCopyInvoiceLink = (inv: Invoice, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    const link = `${window.location.origin}/#invoice-${inv.id}`;
+    const link = getInvoiceDirectUrl(inv.id);
     if (navigator.clipboard) {
       navigator.clipboard.writeText(link);
       triggerToast(`Lien direct de la facture #${inv.id} copié dans le presse-papier !`);
@@ -555,15 +615,15 @@ export default function InvoicesPage({
         </div>
 
         {/* Printable Single-Page Invoice Document */}
-        <div id="printable-invoice-content">
-          <Card className="bg-white border-secondary-200 shadow-lg p-5 md:p-6 space-y-3.5 relative overflow-hidden">
+        <div id="printable-invoice-content" className="w-full max-w-3xl mx-auto">
+          <Card className="bg-white border-secondary-200 shadow-lg p-5 md:p-7 space-y-3.5 relative overflow-hidden">
             {/* Filigrane / Cachet diagonal pour facture Soldée ou Partiellement soldée */}
             {(selectedInvoice.status === 'Payée' || selectedInvoice.status === 'paid' || (selectedInvoice.remainingBalance !== undefined && selectedInvoice.remainingBalance === 0)) && (
               <div 
                 aria-hidden="true"
                 className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-10 overflow-hidden"
               >
-                <div className="transform -rotate-25 border-4 md:border-8 border-emerald-500/35 text-emerald-600/40 font-black text-4xl sm:text-6xl md:text-7xl tracking-widest uppercase px-8 py-3 rounded-3xl shadow-sm">
+                <div className="transform -rotate-25 border-4 border-emerald-500/35 text-emerald-600/40 font-black text-3xl sm:text-5xl tracking-[0.2em] uppercase px-6 py-2 rounded-2xl shadow-sm">
                   SOLDÉ
                 </div>
               </div>
@@ -574,7 +634,7 @@ export default function InvoicesPage({
                 aria-hidden="true"
                 className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-10 overflow-hidden"
               >
-                <div className="transform -rotate-25 border-4 md:border-8 border-amber-500/35 text-amber-600/40 font-black text-2xl sm:text-4xl md:text-5xl tracking-widest uppercase px-6 py-2.5 rounded-3xl shadow-sm text-center">
+                <div className="transform -rotate-25 border-4 border-amber-500/35 text-amber-600/40 font-black text-xl sm:text-3xl tracking-widest uppercase px-5 py-2 rounded-2xl shadow-sm text-center">
                   PARTIELLEMENT SOLDÉ
                 </div>
               </div>
@@ -740,14 +800,15 @@ export default function InvoicesPage({
               type="button"
               onClick={() => {
                 const clientObj = clients.find(c => c.name === selectedInvoice.clientName);
+                const invoiceUrl = getInvoiceDirectUrl(selectedInvoice.id);
                 setWhatsappRecipient(clientObj?.phone || '');
                 setWhatsappMessage(
-                  `Bonjour ${selectedInvoice.clientName},\n\nVoici votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total.toFixed(2)} $ CAD émise par StartBill.\nÉchéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nMerci de procéder au règlement.`
+                  `Bonjour ${selectedInvoice.clientName},\n\nVoici votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total.toFixed(2)} $ CAD émise par ${activeCompany?.companyName || companyName || 'StartBill'}.\nÉchéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nConsultez votre facture en ligne : ${invoiceUrl}\n\nMerci de procéder au règlement.`
                 );
                 setEmailRecipient(clientObj?.email || '');
                 setEmailSubject(`Facture #${selectedInvoice.id} - ${selectedInvoice.clientName}`);
                 setEmailMessage(
-                  `Bonjour ${selectedInvoice.clientName},\n\nVeuillez trouver le récapitulatif de votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total.toFixed(2)} $ CAD.\nDate d'échéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nCordialement,\nStartBill Facturation`
+                  `Bonjour ${selectedInvoice.clientName},\n\nVeuillez trouver ci-joint le PDF de votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total.toFixed(2)} $ CAD.\nDate d'échéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nCordialement,\n${activeCompany?.companyName || companyName || 'StartBill Facturation'}`
                 );
                 setSendChannel('whatsapp');
                 setShowEmailModal(true);
@@ -762,14 +823,15 @@ export default function InvoicesPage({
               size="md"
               onClick={() => {
                 const clientObj = clients.find(c => c.name === selectedInvoice.clientName);
+                const invoiceUrl = getInvoiceDirectUrl(selectedInvoice.id);
                 setEmailRecipient(clientObj?.email || '');
                 setEmailSubject(`Facture #${selectedInvoice.id} - ${selectedInvoice.clientName}`);
                 setEmailMessage(
-                  `Bonjour ${selectedInvoice.clientName},\n\nVeuillez trouver le récapitulatif de votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total.toFixed(2)} $ CAD.\nDate d'échéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nCordialement,\nStartBill Facturation`
+                  `Bonjour ${selectedInvoice.clientName},\n\nVeuillez trouver ci-joint le PDF de votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total.toFixed(2)} $ CAD.\nDate d'échéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nCordialement,\n${activeCompany?.companyName || companyName || 'StartBill Facturation'}`
                 );
                 setWhatsappRecipient(clientObj?.phone || '');
                 setWhatsappMessage(
-                  `Bonjour ${selectedInvoice.clientName},\n\nVoici votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total.toFixed(2)} $ CAD émise par StartBill.\nÉchéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nMerci de procéder au règlement.`
+                  `Bonjour ${selectedInvoice.clientName},\n\nVoici votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total.toFixed(2)} $ CAD émise par ${activeCompany?.companyName || companyName || 'StartBill'}.\nÉchéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nConsultez votre facture en ligne : ${invoiceUrl}\n\nMerci de procéder au règlement.`
                 );
                 setSendChannel('email');
                 setShowEmailModal(true);
@@ -931,8 +993,14 @@ export default function InvoicesPage({
                     />
                   </div>
 
-                  <div className="bg-blue-50 border border-blue-100 rounded-xl p-3 text-[11px] text-blue-800">
-                    L'envoi marquera la facture comme envoyée (dans l'onglet <strong>Paiements &amp; Encaissements</strong>, elle apparaîtra sous <strong>Non payé</strong> ou <strong>En retard</strong> selon la date d'échéance).
+                  <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 space-y-1.5 text-[11px] text-blue-900">
+                    <div className="flex items-center gap-1.5 font-extrabold text-blue-800">
+                      <FileText className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      <span>Pièce jointe PDF incluse : Facture_{stripEmojis(selectedInvoice.id)}.pdf</span>
+                    </div>
+                    <p className="text-blue-800/90">
+                      Le PDF professionnel de la facture sera joint au partage ou téléchargé automatiquement avec votre courriel prêt à envoyer.
+                    </p>
                   </div>
                 </div>
               ) : sendChannel === 'whatsapp' ? (
@@ -952,7 +1020,7 @@ export default function InvoicesPage({
 
                   <div>
                     <label className="text-[11px] font-bold text-slate-700 block mb-1">
-                      Message WhatsApp pré-rempli
+                      Message WhatsApp avec lien direct vers la facture
                     </label>
                     <textarea
                       rows={5}
@@ -963,13 +1031,13 @@ export default function InvoicesPage({
                   </div>
 
                   <div className="bg-emerald-50 border border-emerald-100 rounded-xl p-3 text-[11px] text-emerald-800 flex items-center justify-between gap-2">
-                    <span>Ouverture directe de l'application WhatsApp en 1 clic.</span>
+                    <span className="truncate font-semibold">Lien inclus : {getInvoiceDirectUrl(selectedInvoice.id)}</span>
                     <button
                       type="button"
                       onClick={() => {
                         if (navigator.clipboard) {
                           navigator.clipboard.writeText(whatsappMessage);
-                          triggerToast("Message WhatsApp copié dans le presse-papier !");
+                          triggerToast("Message WhatsApp et lien copiés !");
                         }
                       }}
                       className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-2.5 py-1 rounded-lg shrink-0 transition cursor-pointer"
@@ -995,7 +1063,7 @@ export default function InvoicesPage({
 
                   <div>
                     <label className="text-[11px] font-bold text-slate-700 block mb-1">
-                      Message SMS de facturation
+                      Message SMS avec lien direct vers la facture
                     </label>
                     <textarea
                       rows={4}
@@ -1006,13 +1074,13 @@ export default function InvoicesPage({
                   </div>
 
                   <div className="bg-purple-50 border border-purple-100 rounded-xl p-3 text-[11px] text-purple-800 flex items-center justify-between gap-2">
-                    <span>Envoi par SMS direct (compatible mobile et réseau cellulaire).</span>
+                    <span className="truncate font-semibold">Lien inclus : {getInvoiceDirectUrl(selectedInvoice.id)}</span>
                     <button
                       type="button"
                       onClick={() => {
                         if (navigator.clipboard) {
                           navigator.clipboard.writeText(whatsappMessage);
-                          triggerToast("Texte SMS copié dans le presse-papier !");
+                          triggerToast("Texte SMS et lien copiés !");
                         }
                       }}
                       className="text-xs bg-purple-600 hover:bg-purple-700 text-white font-bold px-2.5 py-1 rounded-lg shrink-0 transition cursor-pointer"
@@ -1036,62 +1104,79 @@ export default function InvoicesPage({
                         triggerToast("Veuillez saisir une adresse courriel valide.");
                         return;
                       }
-                      const to = emailRecipient.trim();
-                      const subj = encodeURIComponent(emailSubject || `Facture #${selectedInvoice.id}`);
-                      const body = encodeURIComponent(emailMessage);
-                      window.open(`mailto:${to}?subject=${subj}&body=${body}`, '_blank');
                       try {
-                        await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                        await sendInvoiceByEmailWithPdf(
+                          selectedInvoice,
+                          emailRecipient,
+                          emailSubject,
+                          emailMessage
+                        );
+                        if (selectedInvoice.status !== 'Payée' && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'Partiellement payée' && selectedInvoice.status !== 'partial') {
+                          await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                        }
                         setShowEmailModal(false);
-                        triggerToast(`Facture ${selectedInvoice.id} transmise par courriel à ${to} !`);
-                      } catch {
-                        triggerToast("Erreur lors de la mise à jour du statut de la facture.");
+                      } catch (err: any) {
+                        if (err?.name !== 'AbortError') {
+                          triggerToast("Erreur lors de la préparation de l'envoi par courriel.");
+                        }
                       }
                     }}
                   >
-                    <Mail className="w-3.5 h-3.5" /> Envoyer par courriel
+                    <Mail className="w-3.5 h-3.5" /> Envoyer avec PDF
                   </Button>
                 ) : sendChannel === 'whatsapp' ? (
                   <button
                     type="button"
                     onClick={async () => {
+                      const invoiceUrl = getInvoiceDirectUrl(selectedInvoice.id);
+                      const finalText = whatsappMessage.includes('?invoice=') || whatsappMessage.includes('#invoice-')
+                        ? whatsappMessage
+                        : `${whatsappMessage}\n\nLien vers votre facture : ${invoiceUrl}`;
                       const cleanPhone = whatsappRecipient.replace(/[^0-9]/g, '');
-                      const encodedText = encodeURIComponent(whatsappMessage);
+                      const encodedText = encodeURIComponent(finalText);
                       const url = cleanPhone
                         ? `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodedText}`
                         : `https://api.whatsapp.com/send?text=${encodedText}`;
                       window.open(url, '_blank');
                       try {
-                        await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                        if (selectedInvoice.status !== 'Payée' && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'Partiellement payée' && selectedInvoice.status !== 'partial') {
+                          await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                        }
                         setShowEmailModal(false);
-                        triggerToast(`Ouverture de WhatsApp pour la facture ${selectedInvoice.id} !`);
+                        triggerToast(`Ouverture de WhatsApp avec le lien de la facture ${selectedInvoice.id} !`);
                       } catch {
                         triggerToast("Erreur lors de la mise à jour du statut de la facture.");
                       }
                     }}
                     className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2 px-4 rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
                   >
-                    <MessageCircle className="w-3.5 h-3.5" /> Envoyer via WhatsApp
+                    <MessageCircle className="w-3.5 h-3.5" /> Envoyer le lien via WhatsApp
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={async () => {
+                      const invoiceUrl = getInvoiceDirectUrl(selectedInvoice.id);
+                      const finalText = whatsappMessage.includes('?invoice=') || whatsappMessage.includes('#invoice-')
+                        ? whatsappMessage
+                        : `${whatsappMessage} Lien : ${invoiceUrl}`;
                       const cleanPhone = whatsappRecipient.replace(/[^0-9]/g, '');
-                      const encodedText = encodeURIComponent(whatsappMessage);
+                      const encodedText = encodeURIComponent(finalText);
                       const url = cleanPhone ? `sms:${cleanPhone}?body=${encodedText}` : `sms:?body=${encodedText}`;
                       window.open(url, '_blank');
                       try {
-                        await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                        if (selectedInvoice.status !== 'Payée' && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'Partiellement payée' && selectedInvoice.status !== 'partial') {
+                          await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                        }
                         setShowEmailModal(false);
-                        triggerToast(`Ouverture de l'application SMS pour la facture ${selectedInvoice.id} !`);
+                        triggerToast(`Application SMS ouverte avec le lien de la facture ${selectedInvoice.id} !`);
                       } catch {
                         triggerToast("Erreur lors de la mise à jour du statut de la facture.");
                       }
                     }}
                     className="bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs py-2 px-4 rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Smartphone className="w-3.5 h-3.5" /> Envoyer via SMS
+                    <Smartphone className="w-3.5 h-3.5" /> Envoyer le lien via SMS
                   </button>
                 )}
               </div>

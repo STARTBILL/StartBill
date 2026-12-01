@@ -124,6 +124,9 @@
   [data-no-print] {
     display: none !important;
     visibility: hidden !important;
+    height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
   }
 
   /* Display and isolate strictly the printable invoice container or receipt container */
@@ -136,15 +139,15 @@
 
   #printable-invoice-content,
   #printable-receipt {
-    position: relative !important;
-    left: auto !important;
-    top: auto !important;
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
     width: 100% !important;
     max-width: 190mm !important;
     max-height: 277mm !important;
     overflow: hidden !important;
     margin: 0 auto !important;
-    padding: 10px 14px !important;
+    padding: 14px 18px !important;
     border: none !important;
     box-shadow: none !important;
     border-radius: 0 !important;

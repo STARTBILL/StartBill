@@ -53,7 +53,10 @@ import {
   Package,
   Bike,
   Scale,
-  Smartphone
+  Smartphone,
+  Camera,
+  ScanLine,
+  Loader2
 } from 'lucide-react';
 import { Invoice, Expense, Client, ScreenId, InvoiceStatus, ProductItem, CompanyProfile } from '../types';
 import { DEFAULT_COMPANIES } from '../data/defaultCompanies';
@@ -83,7 +86,8 @@ import SessionLockModal from './SessionLockModal';
 import { canCreateInvoice, checkFeatureAccess } from '../lib/planAccess';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { REGIONS } from '../data/regions';
-import { downloadInvoicePdf, stripEmojis } from '../lib/pdfGenerator';
+import { downloadInvoicePdf, generateInvoicePdfFile, triggerBlobDownload, stripEmojis } from '../lib/pdfGenerator';
+import ProtectedFeature from './ProtectedFeature';
 import { useRegionalContext } from '../context/RegionalContext';
 import { useAuth } from '../context/AuthContext';
 import { isSuperAdminEmail, SUPER_ADMIN_EMAIL } from '../lib/authSecurity';
@@ -502,6 +506,7 @@ export default function DeviceSimulator({
   const [newExpensePayment, setNewExpensePayment] = useState('Carte bancaire');
   const [newExpenseNotes, setNewExpenseNotes] = useState('');
   const [receiptImg, setReceiptImg] = useState<string | null>(null);
+  const [isScanningOcr, setIsScanningOcr] = useState(false);
 
   // Auto-calculate Canadian taxes based on Province and HT amount
   const recalculateExpenseTaxes = (amountHtStr: string, province: string) => {
@@ -517,6 +522,58 @@ export default function DeviceSimulator({
     const tvqPst = Math.max(0, tax.qst + tax.pst).toFixed(2);
     setNewExpenseTps(tpsHst);
     setNewExpenseTvq(tvqPst);
+  };
+
+  const runExpenseOcr = async (dataUrl: string) => {
+    if (!dataUrl || isScanningOcr) return;
+    setIsScanningOcr(true);
+    try {
+      const response = await fetch('/api/ocr/expense', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageData: dataUrl, region: currentRegion }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.data) {
+        throw new Error(payload?.error || "Impossible d'analyser le reçu par OCR.");
+      }
+      const d = payload.data;
+      if (d.provider) {
+        setNewExpenseProvider(d.provider);
+        setNewExpenseTitle(d.category ? `${d.category} — ${d.provider}` : d.provider);
+      }
+      if (d.date && /^\d{4}-\d{2}-\d{2}$/.test(d.date)) {
+        setNewExpenseDate(d.date);
+      }
+      if (d.category) {
+        const validCats = ['Logiciels', 'Transport', 'Téléphone / Internet', 'Publicité', 'Fournitures de bureau', "Repas d'affaires", 'Assurance', 'Autres'];
+        const matched = validCats.find((c) => c.toLowerCase() === String(d.category).toLowerCase());
+        if (matched) setNewExpenseCategory(matched);
+      }
+      if (d.paymentMethod) {
+        setNewExpensePayment(d.paymentMethod);
+      }
+      if (d.notes) {
+        setNewExpenseNotes(d.notes);
+      }
+      const detectedHt = Number(d.amountHt) > 0
+        ? Number(d.amountHt)
+        : Math.max(0, Number(d.total || 0) - Number(d.tps || 0) - Number(d.tvq || 0));
+      if (detectedHt > 0) {
+        setNewExpenseAmountHt(detectedHt.toFixed(2));
+        if (Number(d.tps) > 0 || Number(d.tvq) > 0) {
+          setNewExpenseTps(Number(d.tps || 0).toFixed(2));
+          setNewExpenseTvq(Number(d.tvq || 0).toFixed(2));
+        } else {
+          recalculateExpenseTaxes(detectedHt.toFixed(2), newExpenseProvince);
+        }
+      }
+      triggerToast('Reçu analysé par OCR : les champs ont été pré-remplis !');
+    } catch (err: any) {
+      triggerToast(err?.message || "Erreur lors de l'analyse OCR du reçu.");
+    } finally {
+      setIsScanningOcr(false);
+    }
   };
 
   // Edit Expense state
@@ -1107,10 +1164,11 @@ export default function DeviceSimulator({
       reader.onloadend = () => {
         const imgData = reader.result as string;
         setReceiptImg(imgData);
-        triggerToast("Justificatif / reçu attaché avec succès.");
+        runExpenseOcr(imgData);
       };
       reader.readAsDataURL(file);
     }
+    e.target.value = '';
   };
 
   // Duplicate invoice
@@ -1197,40 +1255,6 @@ export default function DeviceSimulator({
             )}
           </div>
 
-          {/* Active Company Switcher in Sidebar */}
-          <div className="bg-slate-50 border border-slate-200/90 rounded-2xl p-3 space-y-2">
-            <div className="flex items-center justify-between text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-              <span className="flex items-center gap-1.5 text-slate-700 font-extrabold">
-                <Building2 className="w-3.5 h-3.5 text-blue-600" />
-                Entreprise active
-              </span>
-              <span className="bg-blue-100 text-blue-700 font-black text-[9px] px-1.5 py-0.5 rounded-full">
-                {companies.length}
-              </span>
-            </div>
-            <div className="relative">
-              <select
-                value={activeCompany?.id || ''}
-                onChange={(e) => {
-                  const sel = companies.find(c => c.id === e.target.value);
-                  if (sel) handleSelectCompany(sel);
-                }}
-                className="w-full bg-white border border-slate-200 text-slate-900 rounded-xl px-2.5 py-1.5 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer shadow-2xs"
-                aria-label="Sélectionner l'entreprise"
-              >
-                {companies.map(c => (
-                  <option key={c.id} value={c.id}>
-                    {c.companyName} {c.industry ? `• ${c.industry}` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="text-[10px] text-slate-500 flex items-center justify-between font-medium pt-0.5">
-              <span className="truncate">{activeCompany?.ownerName || 'Dirigeant'}</span>
-              <span className="text-[9px] text-slate-400 font-mono shrink-0">NEQ: {activeCompany?.companyNE?.slice(0, 7) || '---'}...</span>
-            </div>
-          </div>
-
           {/* Nav Links - Strict RBAC: Administration shield is NEVER rendered in DOM for standard users */}
           <nav className="space-y-1.5">
             {[
@@ -1239,9 +1263,9 @@ export default function DeviceSimulator({
               { id: 'clients' as ScreenId, label: 'Clients', sublabel: 'Gestion des clients', icon: UserPlus, isPublic: false },
               { id: 'products' as ScreenId, label: 'Produits & Services', sublabel: 'Articles et catalogues', icon: Package, isPublic: false },
               { id: 'expenses' as ScreenId, label: 'Dépenses', sublabel: 'Gestion des dépenses', icon: CreditCard, isPublic: false },
-              { id: 'reports' as ScreenId, label: 'Rapports & Analyses', sublabel: 'Rapports détaillés', icon: BarChart3, isPublic: false },
-              { id: 'financial_health' as ScreenId, label: 'Santé financière', sublabel: 'Score et analyse', icon: TrendingUp, isPublic: false },
-              { id: 'ai_advisor' as ScreenId, label: 'Conseiller AI', sublabel: 'Assistant intelligent', icon: Sparkles, isPublic: false },
+              { id: 'reports' as ScreenId, label: 'Rapports & Analyses', sublabel: 'Rapports détaillés', icon: BarChart3, isPublic: false, requiredPlan: 'pro' as const },
+              { id: 'financial_health' as ScreenId, label: 'Santé financière', sublabel: 'Score et analyse', icon: TrendingUp, isPublic: false, requiredPlan: 'pro' as const },
+              { id: 'ai_advisor' as ScreenId, label: 'Conseiller AI', sublabel: 'Assistant intelligent', icon: Sparkles, isPublic: false, requiredPlan: 'pro' as const },
               { id: 'settings' as ScreenId, label: 'Paramètres', sublabel: 'Configuration générale', icon: Settings, isPublic: false },
               { id: 'legal' as ScreenId, label: 'Centre Juridique & RGPD', sublabel: '14 documents & Lois', icon: Scale, isPublic: false },
               { id: 'pricing' as ScreenId, label: 'Forfaits & Tarifs', sublabel: 'Gestion abonnement', icon: Zap, isPublic: false, badge: userPlan ? userPlan.toUpperCase() : 'PLAN' },
@@ -1250,15 +1274,32 @@ export default function DeviceSimulator({
               ] : [])
             ].map((item) => {
               const Icon = item.icon;
-              const isSelected = currentScreen === item.id || 
+              const isLockedByPlan = Boolean(
+                item.requiredPlan &&
+                !isSuperAdminUser &&
+                !checkFeatureAccess(effectivePlan, undefined, item.requiredPlan)
+              );
+              const isSelected = !isLockedByPlan && (
+                currentScreen === item.id || 
                 (item.id === 'invoices' && (currentScreen === 'invoice_detail' || currentScreen === 'payments')) ||
                 (item.id === 'expenses' && (currentScreen === 'expense_detail' || currentScreen === 'add_expense')) ||
-                (item.id === 'financial_health' && ['financial_alerts', 'financial_trends', 'financial_forecasts', 'financial_history'].includes(currentScreen));
+                (item.id === 'financial_health' && ['financial_alerts', 'financial_trends', 'financial_forecasts', 'financial_history'].includes(currentScreen))
+              );
 
               return (
                 <button
                   key={`${item.id}-${item.label}`}
                   onClick={() => {
+                    if (isLockedByPlan) {
+                      triggerToast(
+                        effectivePlan === 'free'
+                          ? `Fonctionnalité réservée au forfait Pro. Passez d'abord en Start ou en Pro pour l'activer.`
+                          : `Fonctionnalité réservée au forfait Pro. Passez en Pro pour l'activer.`
+                      );
+                      setShowProUpgradeModal(true);
+                      if (onItemClick) onItemClick();
+                      return;
+                    }
                     if (item.id === 'admin') {
                       setScreen('admin');
                       return;
@@ -1276,36 +1317,46 @@ export default function DeviceSimulator({
                   className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-all duration-150 cursor-pointer text-left group ${
                     isSelected
                       ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20'
+                      : isLockedByPlan
+                      ? 'bg-slate-50/80 text-slate-400 opacity-65 hover:opacity-90 hover:bg-slate-100'
                       : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
                   }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition ${
-                      isSelected ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-500 group-hover:text-blue-600 group-hover:bg-blue-50'
+                      isSelected
+                        ? 'bg-white/15 text-white'
+                        : isLockedByPlan
+                        ? 'bg-slate-100 text-slate-400'
+                        : 'bg-slate-100 text-slate-500 group-hover:text-blue-600 group-hover:bg-blue-50'
                     }`}>
                       <Icon className="w-4 h-4" />
                     </div>
                     <div className="flex flex-col min-w-0">
                       <span className={`text-xs font-bold leading-tight truncate ${
-                        isSelected ? 'text-white' : 'text-slate-900'
+                        isSelected ? 'text-white' : isLockedByPlan ? 'text-slate-400' : 'text-slate-900'
                       }`}>
                         {item.label}
                       </span>
                       <span className={`text-[10px] leading-tight truncate mt-0.5 ${
                         isSelected ? 'text-blue-100 font-medium' : 'text-slate-400 group-hover:text-slate-500'
                       }`}>
-                        {item.sublabel}
+                        {isLockedByPlan ? 'Forfait Pro requis' : item.sublabel}
                       </span>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {item.badge && (
+                    {isLockedByPlan ? (
+                      <span className="inline-flex items-center gap-1 text-[9px] font-black px-1.5 py-0.5 rounded-full bg-slate-200/80 text-slate-500">
+                        <Lock className="w-2.5 h-2.5" /> PRO
+                      </span>
+                    ) : item.badge ? (
                       <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-full ${
                         isSelected ? 'bg-white text-blue-600' : 'bg-blue-100 text-blue-700'
                       }`}>
                         {item.badge}
                       </span>
-                    )}
+                    ) : null}
                   </div>
                 </button>
               );
@@ -1850,7 +1901,7 @@ export default function DeviceSimulator({
             {/* PROFESSIONAL SINGLE-PAGE A4 INVOICE DOCUMENT */}
             <div 
               id="printable-invoice-content"
-              className="bg-white border border-slate-200 shadow-lg rounded-[16px] p-5 md:p-6 text-left text-slate-800 flex flex-col font-sans space-y-3.5 relative overflow-hidden"
+              className="w-full max-w-3xl mx-auto bg-white border border-slate-200 shadow-lg rounded-[16px] p-5 md:p-7 text-left text-slate-800 flex flex-col font-sans space-y-3.5 relative overflow-hidden"
             >
               {/* Filigrane / Cachet diagonal pour facture Soldée ou Partiellement soldée */}
               {(selectedInvoice.status === 'Payée' || selectedInvoice.status === 'paid' || (selectedInvoice.remainingBalance !== undefined && selectedInvoice.remainingBalance === 0)) && (
@@ -1858,7 +1909,7 @@ export default function DeviceSimulator({
                   aria-hidden="true"
                   className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-10 overflow-hidden"
                 >
-                  <div className="transform -rotate-25 border-4 md:border-8 border-emerald-500/35 text-emerald-600/40 font-black text-4xl sm:text-6xl md:text-7xl tracking-widest uppercase px-8 py-3 rounded-3xl shadow-sm">
+                  <div className="transform -rotate-25 border-4 border-emerald-500/35 text-emerald-600/40 font-black text-3xl sm:text-5xl tracking-[0.2em] uppercase px-6 py-2 rounded-2xl shadow-sm">
                     SOLDÉ
                   </div>
                 </div>
@@ -1869,7 +1920,7 @@ export default function DeviceSimulator({
                   aria-hidden="true"
                   className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-10 overflow-hidden"
                 >
-                  <div className="transform -rotate-25 border-4 md:border-8 border-amber-500/35 text-amber-600/40 font-black text-2xl sm:text-4xl md:text-5xl tracking-widest uppercase px-6 py-2.5 rounded-3xl shadow-sm text-center">
+                  <div className="transform -rotate-25 border-4 border-amber-500/35 text-amber-600/40 font-black text-xl sm:text-3xl tracking-widest uppercase px-5 py-2 rounded-2xl shadow-sm text-center">
                     PARTIELLEMENT SOLDÉ
                   </div>
                 </div>
@@ -2093,15 +2144,16 @@ export default function DeviceSimulator({
                   onClick={() => {
                     const activeClients = activeClientsList;
                     const clientObj = activeClients.find(c => c.name === selectedInvoice.clientName);
+                    const invoiceUrl = `${window.location.origin}/?invoice=${encodeURIComponent(selectedInvoice.id)}`;
                     const recipient = clientObj?.email || '';
                     setEmailRecipient(recipient);
                     setEmailSubject(`Facture #${selectedInvoice.id} - ${selectedInvoice.clientName}`);
                     setEmailMessage(
-                      `Bonjour ${selectedInvoice.clientName},\n\nVeuillez trouver le récapitulatif de votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD.\nDate d'échéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nMerci de votre confiance,\nStartBill`
+                      `Bonjour ${selectedInvoice.clientName},\n\nVeuillez trouver ci-joint le PDF de votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD.\nDate d'échéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nMerci de votre confiance,\n${companyName || 'StartBill'}`
                     );
                     setWhatsappRecipient(clientObj?.phone || '');
                     setWhatsappMessage(
-                      `Bonjour ${selectedInvoice.clientName},\n\nVoici votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD émise par StartBill.\nÉchéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\nMerci de procéder au règlement.`
+                      `Bonjour ${selectedInvoice.clientName},\n\nVoici votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD émise par ${companyName || 'StartBill'}.\nÉchéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nConsultez votre facture en ligne : ${invoiceUrl}\n\nMerci de procéder au règlement.`
                     );
                     setSendChannel('email');
                     setShowEmailModal(true);
@@ -2117,14 +2169,15 @@ export default function DeviceSimulator({
                   onClick={() => {
                     const activeClients = activeClientsList;
                     const clientObj = activeClients.find(c => c.name === selectedInvoice.clientName);
+                    const invoiceUrl = `${window.location.origin}/?invoice=${encodeURIComponent(selectedInvoice.id)}`;
                     setWhatsappRecipient(clientObj?.phone || '');
                     setWhatsappMessage(
-                      `Bonjour ${selectedInvoice.clientName},\n\nVoici votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD émise par StartBill.\nÉchéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\nMerci de procéder au règlement.`
+                      `Bonjour ${selectedInvoice.clientName},\n\nVoici votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD émise par ${companyName || 'StartBill'}.\nÉchéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nConsultez votre facture en ligne : ${invoiceUrl}\n\nMerci de procéder au règlement.`
                     );
                     setEmailRecipient(clientObj?.email || '');
                     setEmailSubject(`Facture #${selectedInvoice.id} - ${selectedInvoice.clientName}`);
                     setEmailMessage(
-                      `Bonjour ${selectedInvoice.clientName},\n\nVeuillez trouver le récapitulatif de votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD.\nDate d'échéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nMerci de votre confiance,\nStartBill`
+                      `Bonjour ${selectedInvoice.clientName},\n\nVeuillez trouver ci-joint le PDF de votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD.\nDate d'échéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nMerci de votre confiance,\n${companyName || 'StartBill'}`
                     );
                     setSendChannel('whatsapp');
                     setShowEmailModal(true);
@@ -2140,9 +2193,10 @@ export default function DeviceSimulator({
                   onClick={() => {
                     const activeClients = activeClientsList;
                     const clientObj = activeClients.find(c => c.name === selectedInvoice.clientName);
+                    const invoiceUrl = `${window.location.origin}/?invoice=${encodeURIComponent(selectedInvoice.id)}`;
                     setWhatsappRecipient(clientObj?.phone || '');
                     setWhatsappMessage(
-                      `Bonjour ${selectedInvoice.clientName}, voici votre facture #${selectedInvoice.id} de ${selectedInvoice.total} $ CAD émise par StartBill. Échéance : ${selectedInvoice.dueDate || selectedInvoice.date}. Merci de votre règlement.`
+                      `Bonjour ${selectedInvoice.clientName}, voici le lien de votre facture #${selectedInvoice.id} (${selectedInvoice.total} $ CAD) : ${invoiceUrl} (Échéance : ${selectedInvoice.dueDate || selectedInvoice.date}).`
                     );
                     setSendChannel('sms');
                     setShowEmailModal(true);
@@ -2223,6 +2277,36 @@ export default function DeviceSimulator({
             </div>
 
             <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-sm space-y-3.5 mb-4 text-left">
+              {/* Quick OCR Receipt Scanner Banner */}
+              <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200/80 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+                    {isScanningOcr ? <Loader2 className="w-4 h-4 animate-spin" /> : <ScanLine className="w-4 h-4" />}
+                  </div>
+                  <div>
+                    <p className="text-xs font-extrabold text-slate-900">Scanner un reçu par OCR</p>
+                    <p className="text-[10px] text-slate-600 font-medium">
+                      {isScanningOcr ? 'Extraction automatique en cours...' : 'Prenez en photo ou importez un reçu pour remplir automatiquement.'}
+                    </p>
+                  </div>
+                </div>
+                <label className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition shrink-0 ${
+                  isScanningOcr
+                    ? 'bg-slate-200 text-slate-500 cursor-wait'
+                    : 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer shadow-xs'
+                }`}>
+                  {isScanningOcr ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
+                  <span>{isScanningOcr ? 'Analyse OCR...' : 'Scanner (OCR)'}</span>
+                  <input
+                    type="file"
+                    accept="image/*,.pdf"
+                    capture="environment"
+                    disabled={isScanningOcr}
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                </label>
+              </div>
               {/* Titre de la dépense */}
               <div>
                 <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Titre de la dépense</label>
@@ -2456,26 +2540,37 @@ export default function DeviceSimulator({
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Justificatif / Reçu (Photo ou document)</label>
-                  <span className="text-[9px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-bold">Pièce jointe</span>
+                  <span className="text-[9px] bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded font-bold">OCR Auto</span>
                 </div>
                 <div className="flex items-center gap-3">
                   <label className="flex-1 bg-white hover:bg-slate-50 border border-dashed border-slate-300 hover:border-blue-500 rounded-lg px-3 py-2.5 text-center cursor-pointer flex flex-col items-center justify-center gap-1 transition">
                     <Upload className="w-4 h-4 text-slate-400" />
                     <span className="text-[10px] font-medium text-slate-600">
-                      {receiptImg ? "Reçu attaché (Changer)" : "Joindre un reçu (Photo / Fichier)"}
+                      {receiptImg ? "Reçu attaché (Changer)" : "Joindre un reçu (Photo / PDF)"}
                     </span>
-                    <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+                    <input type="file" accept="image/*,.pdf" onChange={handleFileChange} className="hidden" />
                   </label>
                   {receiptImg && (
-                    <div className="relative w-12 h-12 rounded-lg border border-slate-200 overflow-hidden shadow-sm flex-shrink-0">
-                      <img src={receiptImg} alt="Receipt preview" className="w-full h-full object-cover" />
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => setReceiptImg(null)}
-                        className="absolute top-0 right-0 bg-slate-900/60 hover:bg-slate-900 text-white rounded-bl-lg p-0.5"
+                        disabled={isScanningOcr}
+                        onClick={() => runExpenseOcr(receiptImg)}
+                        className="px-2.5 py-2 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
                       >
-                        <Trash2 className="w-3 h-3" />
+                        {isScanningOcr ? <Loader2 className="w-3 h-3 animate-spin" /> : <ScanLine className="w-3 h-3" />}
+                        <span>OCR</span>
                       </button>
+                      <div className="relative w-12 h-12 rounded-lg border border-slate-200 overflow-hidden shadow-sm flex-shrink-0">
+                        <img src={receiptImg} alt="Receipt preview" className="w-full h-full object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => setReceiptImg(null)}
+                          className="absolute top-0 right-0 bg-slate-900/60 hover:bg-slate-900 text-white rounded-bl-lg p-0.5"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -2539,40 +2634,37 @@ export default function DeviceSimulator({
         {/* SCREEN: 2. ANALYSE DÉTAILLÉE */}
         {/* ======================================= */}
         {currentScreen === 'financial_health' && (
-          <DetailedAnalysisPage
-            triggerToast={triggerToast}
-            setScreen={setScreen}
-            currentUser={currentUser}
-            currentRegion={currentRegion}
-            currency={REGIONS[currentRegion]?.currency || 'CAD'}
-            invoices={activeInvoicesList}
-            expenses={activeExpensesList}
-            clients={activeClientsList}
-            activeCompany={activeCompany}
-          />
+          <ProtectedFeature
+            plan="pro"
+            feature="financial_analysis"
+            currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+            onUpgradeClick={() => setShowProUpgradeModal(true)}
+          >
+            <DetailedAnalysisPage
+              triggerToast={triggerToast}
+              setScreen={setScreen}
+              currentUser={currentUser}
+              currentRegion={currentRegion}
+              currency={REGIONS[currentRegion]?.currency || 'CAD'}
+              invoices={activeInvoicesList}
+              expenses={activeExpensesList}
+              clients={activeClientsList}
+              activeCompany={activeCompany}
+            />
+          </ProtectedFeature>
         )}
 
         {/* ======================================= */}
         {/* SCREEN: CONSEILLER AI (ASSISTANT INTELLIGENT) */}
         {/* ======================================= */}
         {currentScreen === 'ai_advisor' && (
-          <AiAdvisorPage
-            setScreen={setScreen}
-            triggerToast={triggerToast}
-            invoices={activeInvoicesList}
-            expenses={activeExpensesList}
-            clients={activeClientsList}
-            activeCompany={activeCompany}
-            currency={REGIONS[currentRegion]?.currency || 'CAD'}
-          />
-        )}
-
-        {/* ======================================= */}
-        {/* SCREEN: 3. ALERTES FINANCIÈRES */}
-        {/* ======================================= */}
-        {currentScreen === 'financial_alerts' && (
-          <div className="flex-1 flex flex-col overflow-y-auto bg-slate-50/50 p-3 sm:p-6 min-h-screen">
-            <FinancialAlertsPage
+          <ProtectedFeature
+            plan="pro"
+            feature="ai_advisor"
+            currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+            onUpgradeClick={() => setShowProUpgradeModal(true)}
+          >
+            <AiAdvisorPage
               setScreen={setScreen}
               triggerToast={triggerToast}
               invoices={activeInvoicesList}
@@ -2581,6 +2673,30 @@ export default function DeviceSimulator({
               activeCompany={activeCompany}
               currency={REGIONS[currentRegion]?.currency || 'CAD'}
             />
+          </ProtectedFeature>
+        )}
+
+        {/* ======================================= */}
+        {/* SCREEN: 3. ALERTES FINANCIÈRES */}
+        {/* ======================================= */}
+        {currentScreen === 'financial_alerts' && (
+          <div className="flex-1 flex flex-col overflow-y-auto bg-slate-50/50 p-3 sm:p-6 min-h-screen">
+            <ProtectedFeature
+              plan="pro"
+              feature="fiscal_alerts"
+              currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+              onUpgradeClick={() => setShowProUpgradeModal(true)}
+            >
+              <FinancialAlertsPage
+                setScreen={setScreen}
+                triggerToast={triggerToast}
+                invoices={activeInvoicesList}
+                expenses={activeExpensesList}
+                clients={activeClientsList}
+                activeCompany={activeCompany}
+                currency={REGIONS[currentRegion]?.currency || 'CAD'}
+              />
+            </ProtectedFeature>
           </div>
         )}
 
@@ -2589,10 +2705,17 @@ export default function DeviceSimulator({
         {/* ======================================= */}
         {currentScreen === 'financial_trends' && (
           <div className="flex-1 flex flex-col overflow-y-auto bg-slate-50/50 p-3 sm:p-6 min-h-screen">
-            <FinancialTrendsPage
-              setScreen={setScreen}
-              triggerToast={triggerToast}
-            />
+            <ProtectedFeature
+              plan="pro"
+              feature="financial_analysis"
+              currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+              onUpgradeClick={() => setShowProUpgradeModal(true)}
+            >
+              <FinancialTrendsPage
+                setScreen={setScreen}
+                triggerToast={triggerToast}
+              />
+            </ProtectedFeature>
           </div>
         )}
 
@@ -2601,15 +2724,22 @@ export default function DeviceSimulator({
         {/* ======================================= */}
         {currentScreen === 'financial_forecasts' && (
           <div className="flex-1 flex flex-col overflow-y-auto bg-slate-50/50 p-3 sm:p-6 min-h-screen">
-            <FinancialForecastsPage
-              setScreen={setScreen}
-              triggerToast={triggerToast}
-              invoices={activeInvoicesList}
-              expenses={activeExpensesList}
-              clients={activeClientsList}
-              activeCompany={activeCompany}
-              currency={REGIONS[currentRegion]?.currency || 'CAD'}
-            />
+            <ProtectedFeature
+              plan="pro"
+              feature="financial_analysis"
+              currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+              onUpgradeClick={() => setShowProUpgradeModal(true)}
+            >
+              <FinancialForecastsPage
+                setScreen={setScreen}
+                triggerToast={triggerToast}
+                invoices={activeInvoicesList}
+                expenses={activeExpensesList}
+                clients={activeClientsList}
+                activeCompany={activeCompany}
+                currency={REGIONS[currentRegion]?.currency || 'CAD'}
+              />
+            </ProtectedFeature>
           </div>
         )}
 
@@ -2618,13 +2748,20 @@ export default function DeviceSimulator({
         {/* ======================================= */}
         {currentScreen === 'financial_history' && (
           <div className="flex-1 flex flex-col overflow-y-auto bg-slate-50/50 p-3 sm:p-6 min-h-screen">
-            <FinancialHistoryPage
-              setScreen={setScreen}
-              triggerToast={triggerToast}
-              invoices={activeInvoicesList}
-              expenses={activeExpensesList}
-              clients={activeClientsList}
-            />
+            <ProtectedFeature
+              plan="pro"
+              feature="financial_analysis"
+              currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+              onUpgradeClick={() => setShowProUpgradeModal(true)}
+            >
+              <FinancialHistoryPage
+                setScreen={setScreen}
+                triggerToast={triggerToast}
+                invoices={activeInvoicesList}
+                expenses={activeExpensesList}
+                clients={activeClientsList}
+              />
+            </ProtectedFeature>
           </div>
         )}
 
@@ -3164,15 +3301,22 @@ export default function DeviceSimulator({
         {/* SCREEN: RAPPORTS & ANALYSES (MODULE 7) */}
         {/* ======================================= */}
         {currentScreen === 'reports' && (
-          <ReportsPage
-            invoices={activeInvoicesList}
-            expenses={activeExpensesList}
-            clients={activeClientsList}
-            triggerToast={triggerToast}
-            setScreen={setScreen}
-            companyName={companyName}
-            currencySymbol={regionalSettings?.currencySymbol || '$'}
-          />
+          <ProtectedFeature
+            plan="pro"
+            feature="accounting_export"
+            currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+            onUpgradeClick={() => setShowProUpgradeModal(true)}
+          >
+            <ReportsPage
+              invoices={activeInvoicesList}
+              expenses={activeExpensesList}
+              clients={activeClientsList}
+              triggerToast={triggerToast}
+              setScreen={setScreen}
+              companyName={companyName}
+              currencySymbol={regionalSettings?.currencySymbol || '$'}
+            />
+          </ProtectedFeature>
         )}
 
         {/* ======================================= */}
@@ -4165,10 +4309,13 @@ export default function DeviceSimulator({
                   />
                 </div>
 
-                <div className="bg-blue-50 border border-blue-100 rounded-xl p-2.5 flex gap-2">
-                  <AlertCircle className="w-4 h-4 text-blue-600 flex-shrink-0 mt-0.5" />
-                  <p className="text-[11px] text-blue-800 leading-normal">
-                    L'envoi mettra à jour l'état de la facture en <strong>Envoyée</strong> (dans l'onglet <strong>Paiements &amp; Encaissements</strong>, elle apparaîtra sous <strong>Non payé</strong> ou <strong>En retard</strong> selon l'échéance).
+                <div className="bg-blue-50 border border-blue-200 rounded-xl p-2.5 space-y-1 text-[11px] text-blue-900">
+                  <div className="flex items-center gap-1.5 font-extrabold text-blue-800">
+                    <FileText className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                    <span>Pièce jointe PDF incluse : Facture_{stripEmojis(selectedInvoice.id)}.pdf</span>
+                  </div>
+                  <p className="text-blue-800/90 leading-normal">
+                    Le PDF professionnel de la facture sera joint au partage ou téléchargé automatiquement avec votre courriel prêt à envoyer.
                   </p>
                 </div>
               </div>
@@ -4190,7 +4337,7 @@ export default function DeviceSimulator({
 
                 <div>
                   <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
-                    Message WhatsApp pré-formaté
+                    Message WhatsApp avec lien direct vers la facture
                   </label>
                   <textarea
                     rows={4}
@@ -4201,13 +4348,15 @@ export default function DeviceSimulator({
                 </div>
 
                 <div className="bg-emerald-50 border border-emerald-100 rounded-xl p-2.5 text-[11px] text-emerald-800 flex items-center justify-between gap-2">
-                  <span>Envoi direct via l'application WhatsApp.</span>
+                  <span className="truncate font-semibold">
+                    Lien : {window.location.origin}/?invoice={encodeURIComponent(selectedInvoice.id)}
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
                       if (navigator.clipboard) {
                         navigator.clipboard.writeText(whatsappMessage);
-                        triggerToast("Message WhatsApp copié !");
+                        triggerToast("Message WhatsApp et lien copiés !");
                       }
                     }}
                     className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-2 py-1 rounded-md shrink-0 transition"
@@ -4234,7 +4383,7 @@ export default function DeviceSimulator({
 
                 <div>
                   <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
-                    Message SMS
+                    Message SMS avec lien direct vers la facture
                   </label>
                   <textarea
                     rows={4}
@@ -4245,13 +4394,15 @@ export default function DeviceSimulator({
                 </div>
 
                 <div className="bg-purple-50 border border-purple-100 rounded-xl p-2.5 text-[11px] text-purple-800 flex items-center justify-between gap-2">
-                  <span>Envoi par SMS direct (compatible tout téléphone).</span>
+                  <span className="truncate font-semibold">
+                    Lien : {window.location.origin}/?invoice={encodeURIComponent(selectedInvoice.id)}
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
                       if (navigator.clipboard) {
                         navigator.clipboard.writeText(whatsappMessage);
-                        triggerToast("Texte SMS copié !");
+                        triggerToast("Texte SMS et lien copiés !");
                       }
                     }}
                     className="text-xs bg-purple-600 hover:bg-purple-700 text-white font-bold px-2 py-1 rounded-md shrink-0 transition"
@@ -4279,51 +4430,105 @@ export default function DeviceSimulator({
                       triggerToast("Veuillez saisir une adresse courriel valide.");
                       return;
                     }
+                    let generated: Awaited<ReturnType<typeof generateInvoicePdfFile>> | null = null;
+                    try {
+                      generated = await generateInvoicePdfFile({
+                        invoiceId: selectedInvoice.id,
+                        elementId: 'printable-invoice-content',
+                        invoice: selectedInvoice,
+                        companyName: activeCompany?.companyName || companyName,
+                      });
+                    } catch {}
+
+                    if (generated && typeof navigator !== 'undefined' && navigator.share && navigator.canShare) {
+                      try {
+                        if (navigator.canShare({ files: [generated.file] })) {
+                          await navigator.share({
+                            files: [generated.file],
+                            title: emailSubject || `Facture #${selectedInvoice.id}`,
+                            text: emailMessage,
+                          });
+                          if (selectedInvoice.status !== 'Payée' && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'Partiellement payée' && selectedInvoice.status !== 'partial') {
+                            await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                          }
+                          setShowEmailModal(false);
+                          triggerToast(`Facture ${selectedInvoice.id} envoyée avec le PDF ${generated.fileName} joint !`);
+                          return;
+                        }
+                      } catch (shareErr: any) {
+                        if (shareErr?.name === 'AbortError') return;
+                      }
+                    }
+
+                    if (generated) {
+                      triggerBlobDownload(generated.blob, generated.fileName);
+                    }
                     const to = emailRecipient.trim();
                     const subj = encodeURIComponent(emailSubject || `Facture #${selectedInvoice.id}`);
-                    const body = encodeURIComponent(emailMessage);
+                    const pdfNotice = generated
+                      ? `\n\n[Pièce jointe PDF téléchargée : ${generated.fileName} — pensez à l'ajouter au courriel]`
+                      : '';
+                    const body = encodeURIComponent(`${emailMessage}${pdfNotice}`);
                     window.open(`mailto:${to}?subject=${subj}&body=${body}`, '_blank');
-                    await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                    if (selectedInvoice.status !== 'Payée' && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'Partiellement payée' && selectedInvoice.status !== 'partial') {
+                      await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                    }
                     setShowEmailModal(false);
-                    triggerToast(`Facture ${selectedInvoice.id} envoyée avec succès par courriel à ${to} !`);
+                    triggerToast(
+                      generated
+                        ? `PDF ${generated.fileName} téléchargé et messagerie ouverte pour ${to} !`
+                        : `Facture ${selectedInvoice.id} envoyée par courriel à ${to} !`
+                    );
                   }}
                   className="text-xs text-white bg-blue-600 hover:bg-blue-700 font-bold px-4 py-2 rounded-xl shadow-sm transition flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Mail className="w-3.5 h-3.5" /> Envoyer par courriel
+                  <Mail className="w-3.5 h-3.5" /> Envoyer avec PDF
                 </button>
               ) : sendChannel === 'whatsapp' ? (
                 <button
                   type="button"
                   onClick={async () => {
+                    const invoiceUrl = `${window.location.origin}/?invoice=${encodeURIComponent(selectedInvoice.id)}`;
+                    const finalText = whatsappMessage.includes('?invoice=') || whatsappMessage.includes('#invoice-')
+                      ? whatsappMessage
+                      : `${whatsappMessage}\n\nLien vers votre facture : ${invoiceUrl}`;
                     const cleanPhone = whatsappRecipient.replace(/[^0-9]/g, '');
-                    const encodedText = encodeURIComponent(whatsappMessage);
+                    const encodedText = encodeURIComponent(finalText);
                     const url = cleanPhone
                       ? `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodedText}`
                       : `https://api.whatsapp.com/send?text=${encodedText}`;
                     window.open(url, '_blank');
-                    await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                    if (selectedInvoice.status !== 'Payée' && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'Partiellement payée' && selectedInvoice.status !== 'partial') {
+                      await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                    }
                     setShowEmailModal(false);
-                    triggerToast(`Ouverture de WhatsApp pour la facture ${selectedInvoice.id} !`);
+                    triggerToast(`Ouverture de WhatsApp avec le lien de la facture ${selectedInvoice.id} !`);
                   }}
                   className="text-xs text-white bg-emerald-600 hover:bg-emerald-700 font-bold px-4 py-2 rounded-xl shadow-sm transition flex items-center gap-1.5 cursor-pointer"
                 >
-                  <MessageSquare className="w-3.5 h-3.5" /> Envoyer via WhatsApp
+                  <MessageSquare className="w-3.5 h-3.5" /> Envoyer le lien via WhatsApp
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={async () => {
+                    const invoiceUrl = `${window.location.origin}/?invoice=${encodeURIComponent(selectedInvoice.id)}`;
+                    const finalText = whatsappMessage.includes('?invoice=') || whatsappMessage.includes('#invoice-')
+                      ? whatsappMessage
+                      : `${whatsappMessage} Lien : ${invoiceUrl}`;
                     const cleanPhone = whatsappRecipient.replace(/[^0-9]/g, '');
-                    const encodedText = encodeURIComponent(whatsappMessage);
+                    const encodedText = encodeURIComponent(finalText);
                     const url = cleanPhone ? `sms:${cleanPhone}?body=${encodedText}` : `sms:?body=${encodedText}`;
                     window.open(url, '_blank');
-                    await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                    if (selectedInvoice.status !== 'Payée' && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'Partiellement payée' && selectedInvoice.status !== 'partial') {
+                      await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
+                    }
                     setShowEmailModal(false);
-                    triggerToast(`Application SMS ouverte pour la facture ${selectedInvoice.id} !`);
+                    triggerToast(`Application SMS ouverte avec le lien de la facture ${selectedInvoice.id} !`);
                   }}
                   className="text-xs text-white bg-purple-600 hover:bg-purple-700 font-bold px-4 py-2 rounded-xl shadow-sm transition flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Smartphone className="w-3.5 h-3.5" /> Envoyer via SMS
+                  <Smartphone className="w-3.5 h-3.5" /> Envoyer le lien via SMS
                 </button>
               )}
             </div>

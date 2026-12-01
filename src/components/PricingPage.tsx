@@ -364,15 +364,15 @@ export const PricingPage: React.FC<PricingPageProps> = ({
             <div
               key={plan.id}
               className={`relative rounded-2xl p-6 flex flex-col justify-between transition-all duration-200 bg-white ${
-                plan.popular
+                isSelected
                   ? 'border-2 border-blue-600 shadow-xl ring-4 ring-blue-500/10'
                   : 'border border-slate-200 shadow-sm hover:border-slate-300'
               }`}
             >
-              {/* Popular Badge */}
-              {plan.popular && (
-                <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-blue-600 text-white font-black text-[11px] px-3 py-1 rounded-full uppercase tracking-wider shadow-md">
-                  {plan.badge}
+              {/* Active Plan Top Badge */}
+              {isSelected && (
+                <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-blue-600 text-white font-black text-[11px] px-3 py-1 rounded-full uppercase tracking-wider shadow-md whitespace-nowrap">
+                  Forfait Actif
                 </div>
               )}
 
@@ -383,11 +383,13 @@ export const PricingPage: React.FC<PricingPageProps> = ({
                     <h3 className="text-xl font-black text-slate-900">{plan.name}</h3>
                     <p className="text-xs text-slate-500 mt-0.5 font-medium">{plan.description}</p>
                   </div>
-                  {!plan.popular && (
-                    <span className="bg-slate-100 text-slate-700 text-[10px] font-bold px-2.5 py-1 rounded-lg">
-                      {plan.badge}
-                    </span>
-                  )}
+                  <span className={`text-[10px] font-bold px-2.5 py-1 rounded-lg ${
+                    plan.popular
+                      ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}>
+                    {plan.badge}
+                  </span>
                 </div>
 
                 {/* Price Display */}

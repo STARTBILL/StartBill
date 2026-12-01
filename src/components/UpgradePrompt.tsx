@@ -5,6 +5,7 @@ import { UserPlan, FEATURE_LABELS, getRequiredPlan } from '../lib/planAccess';
 interface UpgradePromptProps {
   feature?: string;
   plan?: UserPlan;
+  currentPlan?: UserPlan;
   title?: string;
   description?: string;
   onUpgradeClick?: () => void;
@@ -14,6 +15,7 @@ interface UpgradePromptProps {
 export const UpgradePrompt: React.FC<UpgradePromptProps> = ({
   feature,
   plan,
+  currentPlan = 'free',
   title,
   description,
   onUpgradeClick,
@@ -21,11 +23,17 @@ export const UpgradePrompt: React.FC<UpgradePromptProps> = ({
 }) => {
   const requiredPlan = getRequiredPlan(feature, plan);
   const featureLabel = feature ? (FEATURE_LABELS[feature] || feature) : 'cette fonctionnalité avancée';
+  const nextPlanLabel = currentPlan === 'start' ? 'Pro' : requiredPlan === 'pro' ? 'Start / Pro' : 'Start';
+  const targetUpgradePlanLabel = currentPlan === 'free' && requiredPlan === 'pro' ? 'Start ou Pro' : requiredPlan === 'pro' ? 'Pro' : 'Start';
 
-  const planBadgeText = requiredPlan === 'pro' ? 'Plan Pro Requis' : 'Plan Start Requis';
+  const planBadgeText = requiredPlan === 'pro' ? 'Forfait Pro Requis' : 'Forfait Start Requis';
   const planColorClass = requiredPlan === 'pro' 
     ? 'bg-purple-100 text-purple-700 border-purple-200'
     : 'bg-amber-100 text-amber-700 border-amber-200';
+
+  const defaultDescription = currentPlan === 'start'
+    ? `La fonctionnalité "${featureLabel}" n'est pas incluse dans votre forfait Start. Passez au forfait Pro pour l'activer immédiatement.`
+    : `La fonctionnalité "${featureLabel}" n'est pas incluse dans la version gratuite. Passez au forfait ${targetUpgradePlanLabel} pour l'activer.`;
 
   if (compact) {
     return (
@@ -39,7 +47,7 @@ export const UpgradePrompt: React.FC<UpgradePromptProps> = ({
               {featureLabel}
             </p>
             <p className="text-[10px] text-slate-400 truncate">
-              Débloquez l’accès avec le plan <span className="uppercase font-semibold text-amber-400">{requiredPlan}</span>
+              Passez en <span className="uppercase font-semibold text-amber-400">{nextPlanLabel}</span> pour activer
             </p>
           </div>
         </div>
@@ -47,7 +55,7 @@ export const UpgradePrompt: React.FC<UpgradePromptProps> = ({
           onClick={onUpgradeClick}
           className="shrink-0 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-lg transition-colors flex items-center gap-1 shadow-sm cursor-pointer"
         >
-          <span>Débloquer</span>
+          <span>Passer en {currentPlan === 'start' ? 'Pro' : 'Start'}</span>
           <ArrowRight className="w-3 h-3" />
         </button>
       </div>
@@ -55,11 +63,7 @@ export const UpgradePrompt: React.FC<UpgradePromptProps> = ({
   }
 
   return (
-    <div className="p-6 bg-slate-900 rounded-2xl text-white shadow-xl border border-slate-800 text-center relative overflow-hidden my-4">
-      {/* Background ambient glow */}
-      <div className="absolute -top-12 -right-12 w-32 h-32 bg-blue-500/10 rounded-full blur-2xl pointer-events-none"></div>
-      <div className="absolute -bottom-12 -left-12 w-32 h-32 bg-amber-500/10 rounded-full blur-2xl pointer-events-none"></div>
-
+    <div className="p-6 bg-slate-900 rounded-2xl text-white shadow-xl border border-slate-800 text-center relative overflow-hidden my-4 max-w-xl mx-auto">
       <div className="relative z-10 flex flex-col items-center max-w-md mx-auto">
         <div className="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center mb-4 border border-amber-500/30 shadow-inner">
           <Lock className="w-6 h-6" />
@@ -71,11 +75,11 @@ export const UpgradePrompt: React.FC<UpgradePromptProps> = ({
         </span>
 
         <h3 className="text-lg font-bold text-white mb-2">
-          {title || `Accès réservé au plan ${requiredPlan.toUpperCase()}`}
+          {title || `Accès réservé au forfait ${requiredPlan.toUpperCase()}`}
         </h3>
 
         <p className="text-xs text-slate-300 leading-relaxed mb-6">
-          {description || `La fonctionnalité "${featureLabel}" n’est pas disponible sur le plan gratuit. Passez au plan ${requiredPlan.toUpperCase()} pour débloquer cet outil et accélérer votre gestion.`}
+          {description || defaultDescription}
         </p>
 
         <button
@@ -83,7 +87,7 @@ export const UpgradePrompt: React.FC<UpgradePromptProps> = ({
           className="w-full sm:w-auto px-6 py-3 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl transition shadow-lg shadow-blue-500/20 flex items-center justify-center gap-2 cursor-pointer"
         >
           <Zap className="w-4 h-4 fill-current text-amber-300" />
-          <span>Passer au plan {requiredPlan.toUpperCase()}</span>
+          <span>{currentPlan === 'start' ? 'Passer en Pro' : currentPlan === 'free' ? 'Passer au forfait suivant' : `Passer au plan ${requiredPlan.toUpperCase()}`}</span>
           <ArrowRight className="w-3.5 h-3.5" />
         </button>
       </div>

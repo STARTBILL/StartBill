@@ -7,6 +7,7 @@ import { initializeApp } from 'firebase/app';
 import { getFirestore, doc, setDoc, getDoc, updateDoc } from 'firebase/firestore';
 import fs from 'fs';
 import bcrypt from 'bcryptjs';
+import { GoogleGenAI, Type } from '@google/genai';
 import { createRegionIsolationMiddleware } from './src/middleware/regionSecurity';
 import { resolveActiveRegion } from './src/config/featureFlags';
 
@@ -748,7 +749,126 @@ app.post('/api/stripe/create-invoice-payment', async (req: Request, res: Respons
   }
 });
 
+// -------------------------------------------------------------
+// 5B. EXPENSE RECEIPT OCR (Server-side Gemini API)
+// -------------------------------------------------------------
+const geminiApiKey = (process.env.GEMINI_API_KEY || '').trim();
+const geminiAi = geminiApiKey
+  ? new GoogleGenAI({
+      apiKey: geminiApiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    })
+  : null;
 
+app.post('/api/ocr/expense', async (req: Request, res: Response): Promise<void> => {
+  try {
+    if (!geminiAi) {
+      res.status(503).json({
+        error: 'Service OCR indisponible : clé GEMINI_API_KEY non configurée sur le serveur.',
+      });
+      return;
+    }
+
+    const { imageData, mimeType: providedMimeType, region = 'canada' } = req.body || {};
+    if (!imageData || typeof imageData !== 'string') {
+      res.status(400).json({ error: 'Aucune image ou document de reçu fourni.' });
+      return;
+    }
+
+    let mimeType = typeof providedMimeType === 'string' && providedMimeType ? providedMimeType : 'image/jpeg';
+    let base64Payload = imageData.trim();
+
+    const dataUrlMatch = base64Payload.match(/^data:([^;]+);base64,(.+)$/s);
+    if (dataUrlMatch) {
+      mimeType = dataUrlMatch[1];
+      base64Payload = dataUrlMatch[2];
+    }
+
+    const allowedMimeTypes = [
+      'image/jpeg',
+      'image/jpg',
+      'image/png',
+      'image/webp',
+      'image/heic',
+      'image/heif',
+      'application/pdf',
+    ];
+    if (!allowedMimeTypes.includes(mimeType.toLowerCase())) {
+      res.status(400).json({ error: `Format non supporté pour l'OCR : ${mimeType}` });
+      return;
+    }
+
+    const response = await geminiAi.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+              data: base64Payload,
+            },
+          },
+          {
+            text:
+              `Analyse ce reçu ou cette facture de dépense (région : ${region}) et extrais les informations comptables structurées. ` +
+              `Pour "category", choisis strictement parmi : Transport, Téléphone / Internet, Publicité, Fournitures de bureau, Logiciels, Repas d'affaires, Assurance, Frais bancaires, Services professionnels, Autre. ` +
+              `Pour "date", retourne le format YYYY-MM-DD si visible, sinon une chaîne vide. ` +
+              `Pour "amountHt", indique le sous-total avant taxes (ou calcule-le depuis total moins taxes). ` +
+              `Pour "tps", indique la TPS/TVH ou taxe principale si visible (sinon 0). ` +
+              `Pour "tvq", indique la TVQ/TVP si visible (sinon 0). ` +
+              `Pour "paymentMethod", choisis parmi : Carte bancaire, Carte de crédit, Virement bancaire, Comptant, Chèque.`,
+          },
+        ],
+      },
+      config: {
+        systemInstruction:
+          'Tu es un assistant comptable expert en lecture OCR de reçus et factures commerciales. Retourne uniquement des données exactes lues sur le document, sans inventer de montants.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            provider: { type: Type.STRING, description: 'Nom du fournisseur ou commerce' },
+            date: { type: Type.STRING, description: 'Date au format YYYY-MM-DD' },
+            category: { type: Type.STRING, description: 'Catégorie comptable correspondante' },
+            amountHt: { type: Type.NUMBER, description: 'Montant hors taxes (sous-total)' },
+            tps: { type: Type.NUMBER, description: 'Montant TPS / TVH / taxe principale' },
+            tvq: { type: Type.NUMBER, description: 'Montant TVQ / TVP / taxe provinciale' },
+            total: { type: Type.NUMBER, description: 'Montant total TTC payé' },
+            paymentMethod: { type: Type.STRING, description: 'Méthode de paiement détectée' },
+            notes: { type: Type.STRING, description: 'Courte description des articles principaux sur le reçu' },
+          },
+        },
+      },
+    });
+
+    const rawText = (response.text || '{}').trim();
+    const parsed = JSON.parse(rawText);
+
+    res.json({
+      success: true,
+      data: {
+        provider: typeof parsed.provider === 'string' ? parsed.provider.trim() : '',
+        date: typeof parsed.date === 'string' ? parsed.date.trim() : '',
+        category: typeof parsed.category === 'string' ? parsed.category.trim() : 'Autre',
+        amountHt: Number.isFinite(Number(parsed.amountHt)) ? Math.max(0, Number(parsed.amountHt)) : 0,
+        tps: Number.isFinite(Number(parsed.tps)) ? Math.max(0, Number(parsed.tps)) : 0,
+        tvq: Number.isFinite(Number(parsed.tvq)) ? Math.max(0, Number(parsed.tvq)) : 0,
+        total: Number.isFinite(Number(parsed.total)) ? Math.max(0, Number(parsed.total)) : 0,
+        paymentMethod: typeof parsed.paymentMethod === 'string' ? parsed.paymentMethod.trim() : 'Carte bancaire',
+        notes: typeof parsed.notes === 'string' ? parsed.notes.trim() : '',
+      },
+    });
+  } catch (err: any) {
+    console.error('[Expense OCR] Error:', err);
+    res.status(err?.status || 500).json({
+      error: err?.message || "Erreur lors de l'analyse OCR du reçu.",
+    });
+  }
+});
 
 // -------------------------------------------------------------
 // 6. FRONTEND SERVING (Vite Middleware in dev / Static in prod)
