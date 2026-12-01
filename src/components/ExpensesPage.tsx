@@ -18,7 +18,6 @@ import {
   PieChart,
   ChevronRight,
   Eye,
-  Camera,
   Mic,
   MicOff,
   Sparkles,
@@ -26,9 +25,7 @@ import {
   FileText,
   CheckCircle2,
   AlertCircle,
-  Download,
-  ScanLine,
-  Loader2
+  Download
 } from 'lucide-react';
 import { Expense, ScreenId } from '../types';
 import { Button } from './ui/Button';
@@ -41,8 +38,7 @@ import { ConfirmModal } from './ui/ConfirmModal';
 import { calculateTaxes } from './DeviceSimulator';
 import { getRegionalTaxConfig, calculateRegionalTaxes, CANADIAN_PROVINCES, TaxRegion } from '../lib/regionalTaxes';
 import { REGIONS } from '../data/regions';
-import { getAuthHeaders } from '../lib/authHeaders';
-import { prepareReceiptFileForOcr } from '../lib/imageCompression';
+import { prepareReceiptFile } from '../lib/imageCompression';
 
 interface ExpensesPageProps {
   expenses: Expense[];
@@ -107,8 +103,6 @@ export default function ExpensesPage({
   const [formPaymentMethod, setFormPaymentMethod] = useState('Carte bancaire');
   const [formNotes, setFormNotes] = useState('');
   const [formReceiptUrl, setFormReceiptUrl] = useState('');
-  const [isScanningOcr, setIsScanningOcr] = useState(false);
-  const [ocrStatus, setOcrStatus] = useState<{ type: 'loading' | 'success' | 'error'; message: string } | null>(null);
 
   // Strict active region detection
   const currentRegion: TaxRegion = (activeCompany?.region || (typeof localStorage !== 'undefined' ? localStorage.getItem('startbill_region') : 'canada') || 'canada') as TaxRegion;
@@ -117,91 +111,6 @@ export default function ExpensesPage({
 
   const [formTaxMode, setFormTaxMode] = useState<'standard' | 'exempt' | 'custom'>('standard');
   const [formCustomTaxRate, setFormCustomTaxRate] = useState<string>(() => String(currentRegionalConfig.taxRatePercent ?? 18));
-
-  const runReceiptOcr = async (dataUrl: string) => {
-    if (!dataUrl || isScanningOcr) return;
-    setIsScanningOcr(true);
-    setOcrStatus({ type: 'loading', message: 'Analyse OCR du reçu en cours...' });
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 30_000);
-    try {
-      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-      const response = await fetch('/api/ocr/expense', {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-        body: JSON.stringify({ imageData: dataUrl, region: currentRegion }),
-      });
-      const rawBody = await response.text().catch(() => '');
-      let payload: any = {};
-      try {
-        payload = rawBody ? JSON.parse(rawBody) : {};
-      } catch {
-        payload = {};
-      }
-      if (response.status === 401) {
-        throw new Error("Session expirée ou non connectée : veuillez vous reconnecter pour utiliser l'OCR.");
-      }
-      if (!response.ok || !payload?.data) {
-        throw new Error(
-          payload?.error ||
-          payload?.message ||
-          `Erreur serveur OCR (HTTP ${response.status}). Vérifiez votre connexion ou réessayez.`
-        );
-      }
-      const d = payload.data;
-      if (d.provider) setFormProvider(d.provider);
-      if (d.date && /^\d{4}-\d{2}-\d{2}$/.test(d.date)) setFormDate(d.date);
-      if (d.category) {
-        const matched = CATEGORIES.find((c) => c.toLowerCase() === String(d.category).toLowerCase());
-        if (matched) setFormCategory(matched);
-      }
-      if (d.paymentMethod) {
-        const allowedMethods = ['Carte bancaire', 'Virement bancaire', 'Comptant', 'Chèque'];
-        const matchedMethod = allowedMethods.find((m) =>
-          String(d.paymentMethod).toLowerCase().includes(m.toLowerCase().split(' ')[0])
-        );
-        if (matchedMethod) setFormPaymentMethod(matchedMethod);
-      }
-      if (d.notes) setFormNotes(d.notes);
-
-      const detectedHt = Number(d.amountHt) > 0
-        ? Number(d.amountHt)
-        : Math.max(0, Number(d.total || 0) - Number(d.tps || 0) - Number(d.tvq || 0));
-
-      if (detectedHt > 0) {
-        setFormAmountHt(detectedHt.toFixed(2));
-        if (Number(d.tps) > 0 || Number(d.tvq) > 0) {
-          setFormTps(Number(d.tps || 0).toFixed(2));
-          setFormTvq(Number(d.tvq || 0).toFixed(2));
-        } else {
-          handleAmountOrProvinceChange(detectedHt.toFixed(2), currentRegion === 'canada' ? formProvince : formTaxMode, formCustomTaxRate);
-        }
-      }
-
-      const hasUsefulData = Boolean(d.provider || detectedHt > 0 || Number(d.total) > 0 || d.date || d.notes);
-      if (!hasUsefulData) {
-        const emptyMsg = "Aucun montant ou fournisseur lisible sur ce document. Essayez une photo plus nette.";
-        setOcrStatus({ type: 'error', message: emptyMsg });
-        triggerToast(emptyMsg);
-      } else {
-        const summaryAmount = Number(d.total || detectedHt || 0);
-        const okMsg = `Reçu analysé${d.provider ? ` (${d.provider})` : ''}${summaryAmount > 0 ? ` — ${summaryAmount.toFixed(2)} ${regionalCurrencySymbol}` : ''} : champs pré-remplis !`;
-        setOcrStatus({ type: 'success', message: okMsg });
-        triggerToast('Reçu analysé par OCR : les champs ont été pré-remplis !');
-      }
-    } catch (err: any) {
-      const errMsg =
-        err?.name === 'AbortError'
-          ? "L'analyse OCR a pris trop de temps (30s). Essayez avec une photo plus nette ou plus légère."
-          : (err?.message || "Erreur lors de l'analyse OCR du reçu.");
-      setOcrStatus({ type: 'error', message: errMsg });
-      triggerToast(errMsg);
-    } finally {
-      window.clearTimeout(timeoutId);
-      setIsScanningOcr(false);
-    }
-  };
 
   // Calculate taxes strictly based on region (Canada vs Africa/Haiti)
   const handleAmountOrProvinceChange = (newHt: string, newProvOrMode: string, customRateStr?: string) => {
@@ -363,7 +272,6 @@ export default function ExpensesPage({
     setFormPaymentMethod('Carte bancaire');
     setFormNotes('');
     setFormReceiptUrl('');
-    setOcrStatus(null);
     setShowModal(true);
   };
 
@@ -386,7 +294,6 @@ export default function ExpensesPage({
     setFormPaymentMethod(expense.paymentMethod || 'Carte bancaire');
     setFormNotes(expense.notes || '');
     setFormReceiptUrl(expense.receiptUrl || '');
-    setOcrStatus(null);
     setShowModal(true);
   };
 
@@ -1057,70 +964,6 @@ export default function ExpensesPage({
 
             <form onSubmit={handleFormSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden text-left">
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 space-y-3.5">
-              {/* Quick OCR Receipt Scanner Banner */}
-              <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200/80 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
-                    {isScanningOcr ? <Loader2 className="w-4 h-4 animate-spin" /> : <ScanLine className="w-4 h-4" />}
-                  </div>
-                  <div>
-                    <p className="text-xs font-extrabold text-slate-900">Numérisation intelligente OCR</p>
-                    <p className="text-[10px] text-slate-600 font-medium">
-                      {isScanningOcr ? 'Lecture du reçu en cours...' : 'Importez une photo ou un PDF de reçu pour pré-remplir la dépense.'}
-                    </p>
-                  </div>
-                </div>
-                <label className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition shrink-0 ${
-                  isScanningOcr
-                    ? 'bg-slate-200 text-slate-500 cursor-wait'
-                    : 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer shadow-xs'
-                }`}>
-                  {isScanningOcr ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
-                  <span>{isScanningOcr ? 'Analyse OCR...' : 'Scanner un reçu (OCR)'}</span>
-                  <input
-                    type="file"
-                    accept="image/*,.pdf"
-                    capture="environment"
-                    disabled={isScanningOcr}
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (!file) return;
-                      try {
-                        setOcrStatus({ type: 'loading', message: 'Compression et préparation de l’image...' });
-                        const dataUrl = await prepareReceiptFileForOcr(file);
-                        setFormReceiptUrl(dataUrl);
-                        await runReceiptOcr(dataUrl);
-                      } catch (err: any) {
-                        const msg = err?.message || "Impossible de traiter ce reçu.";
-                        setOcrStatus({ type: 'error', message: msg });
-                        triggerToast(msg);
-                      }
-                    }}
-                  />
-                </label>
-              </div>
-              {ocrStatus && (
-                <div
-                  className={`rounded-xl px-3 py-2 text-[11px] font-bold flex items-center gap-2 border ${
-                    ocrStatus.type === 'loading'
-                      ? 'bg-blue-50 text-blue-800 border-blue-200'
-                      : ocrStatus.type === 'success'
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                      : 'bg-red-50 text-red-700 border-red-200'
-                  }`}
-                >
-                  {ocrStatus.type === 'loading' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : ocrStatus.type === 'success' ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>{ocrStatus.message}</span>
-                </div>
-              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
                   <label className="text-[10px] font-bold text-secondary-500 uppercase tracking-wider">
@@ -1429,29 +1272,18 @@ export default function ExpensesPage({
                       <ImageIcon className="w-4 h-4 text-blue-600 shrink-0" />
                       <span className="font-bold text-slate-800 truncate">Reçu attaché</span>
                     </div>
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        disabled={isScanningOcr}
-                        onClick={() => runReceiptOcr(formReceiptUrl)}
-                        className="inline-flex items-center gap-1 text-blue-700 font-extrabold hover:underline disabled:opacity-50 cursor-pointer"
-                      >
-                        {isScanningOcr ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ScanLine className="w-3.5 h-3.5" />}
-                        <span>{isScanningOcr ? 'Analyse...' : 'Extraire par OCR'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFormReceiptUrl('')}
-                        className="text-red-600 font-bold hover:underline cursor-pointer"
-                      >
-                        Retirer
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setFormReceiptUrl('')}
+                      className="text-red-600 font-bold hover:underline cursor-pointer"
+                    >
+                      Retirer
+                    </button>
                   </div>
                 ) : (
                   <label className="border-2 border-dashed border-secondary-200 hover:border-primary-400 bg-secondary-50/50 rounded-xl p-3.5 text-center cursor-pointer transition flex flex-col items-center justify-center gap-1.5">
                     <Upload className="w-5 h-5 text-secondary-500" />
-                    <span className="text-xs font-bold text-secondary-700">Joindre un reçu (Photo / Fichier) — OCR automatique</span>
+                    <span className="text-xs font-bold text-secondary-700">Joindre un reçu (Photo / Fichier)</span>
                     <span className="text-[10px] text-slate-400">PNG, JPG, PDF</span>
                     <input 
                       type="file" 
@@ -1462,14 +1294,11 @@ export default function ExpensesPage({
                         e.target.value = '';
                         if (!file) return;
                         try {
-                          setOcrStatus({ type: 'loading', message: 'Compression et préparation de l’image...' });
-                          const dataUrl = await prepareReceiptFileForOcr(file);
+                          const dataUrl = await prepareReceiptFile(file);
                           setFormReceiptUrl(dataUrl);
-                          await runReceiptOcr(dataUrl);
+                          triggerToast('Justificatif ajouté !');
                         } catch (err: any) {
-                          const msg = err?.message || "Impossible de traiter ce reçu.";
-                          setOcrStatus({ type: 'error', message: msg });
-                          triggerToast(msg);
+                          triggerToast(err?.message || "Impossible de traiter ce reçu.");
                         }
                       }} 
                     />

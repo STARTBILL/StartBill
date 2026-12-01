@@ -53,10 +53,7 @@ import {
   Package,
   Bike,
   Scale,
-  Smartphone,
-  Camera,
-  ScanLine,
-  Loader2
+  Smartphone
 } from 'lucide-react';
 import { Invoice, Expense, Client, ScreenId, InvoiceStatus, ProductItem, CompanyProfile } from '../types';
 import { DEFAULT_COMPANIES } from '../data/defaultCompanies';
@@ -91,8 +88,7 @@ import ProtectedFeature from './ProtectedFeature';
 import { useRegionalContext } from '../context/RegionalContext';
 import { useAuth } from '../context/AuthContext';
 import { isSuperAdminEmail, SUPER_ADMIN_EMAIL } from '../lib/authSecurity';
-import { getAuthHeaders } from '../lib/authHeaders';
-import { prepareReceiptFileForOcr } from '../lib/imageCompression';
+import { prepareReceiptFile } from '../lib/imageCompression';
 import { openSafeExternalWindow, isSafeImageSrc } from '../lib/inputSecurity';
 import { getRegionalTaxConfig, calculateRegionalTaxes, TaxRegion } from '../lib/regionalTaxes';
 import { StartBillLogo, StartBillIcon } from './common/StartBillLogo';
@@ -509,8 +505,6 @@ export default function DeviceSimulator({
   const [newExpensePayment, setNewExpensePayment] = useState('Carte bancaire');
   const [newExpenseNotes, setNewExpenseNotes] = useState('');
   const [receiptImg, setReceiptImg] = useState<string | null>(null);
-  const [isScanningOcr, setIsScanningOcr] = useState(false);
-  const [ocrStatus, setOcrStatus] = useState<{ type: 'loading' | 'success' | 'error'; message: string } | null>(null);
 
   // Auto-calculate Canadian taxes based on Province and HT amount
   const recalculateExpenseTaxes = (amountHtStr: string, province: string) => {
@@ -526,93 +520,6 @@ export default function DeviceSimulator({
     const tvqPst = Math.max(0, tax.qst + tax.pst).toFixed(2);
     setNewExpenseTps(tpsHst);
     setNewExpenseTvq(tvqPst);
-  };
-
-  const runExpenseOcr = async (dataUrl: string) => {
-    if (!dataUrl || isScanningOcr) return;
-    setIsScanningOcr(true);
-    setOcrStatus({ type: 'loading', message: 'Analyse OCR du reçu en cours...' });
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 30_000);
-    try {
-      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-      const response = await fetch('/api/ocr/expense', {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-        body: JSON.stringify({ imageData: dataUrl, region: currentRegion }),
-      });
-      const rawBody = await response.text().catch(() => '');
-      let payload: any = {};
-      try {
-        payload = rawBody ? JSON.parse(rawBody) : {};
-      } catch {
-        payload = {};
-      }
-      if (response.status === 401) {
-        throw new Error("Session expirée ou non connectée : veuillez vous reconnecter pour utiliser l'OCR.");
-      }
-      if (!response.ok || !payload?.data) {
-        throw new Error(
-          payload?.error ||
-          payload?.message ||
-          `Erreur serveur OCR (HTTP ${response.status}). Vérifiez votre connexion ou réessayez.`
-        );
-      }
-      const d = payload.data;
-      if (d.provider) {
-        setNewExpenseProvider(d.provider);
-        setNewExpenseTitle(d.category ? `${d.category} — ${d.provider}` : d.provider);
-      }
-      if (d.date && /^\d{4}-\d{2}-\d{2}$/.test(d.date)) {
-        setNewExpenseDate(d.date);
-      }
-      if (d.category) {
-        const validCats = ['Logiciels', 'Transport', 'Téléphone / Internet', 'Publicité', 'Fournitures de bureau', "Repas d'affaires", 'Assurance', 'Autres'];
-        const matched = validCats.find((c) => c.toLowerCase() === String(d.category).toLowerCase());
-        if (matched) setNewExpenseCategory(matched);
-      }
-      if (d.paymentMethod) {
-        setNewExpensePayment(d.paymentMethod);
-      }
-      if (d.notes) {
-        setNewExpenseNotes(d.notes);
-      }
-      const detectedHt = Number(d.amountHt) > 0
-        ? Number(d.amountHt)
-        : Math.max(0, Number(d.total || 0) - Number(d.tps || 0) - Number(d.tvq || 0));
-      if (detectedHt > 0) {
-        setNewExpenseAmountHt(detectedHt.toFixed(2));
-        if (Number(d.tps) > 0 || Number(d.tvq) > 0) {
-          setNewExpenseTps(Number(d.tps || 0).toFixed(2));
-          setNewExpenseTvq(Number(d.tvq || 0).toFixed(2));
-        } else {
-          recalculateExpenseTaxes(detectedHt.toFixed(2), newExpenseProvince);
-        }
-      }
-
-      const hasUsefulData = Boolean(d.provider || detectedHt > 0 || Number(d.total) > 0 || d.date || d.notes);
-      if (!hasUsefulData) {
-        const emptyMsg = "Aucun montant ou fournisseur lisible sur ce document. Essayez une photo plus nette.";
-        setOcrStatus({ type: 'error', message: emptyMsg });
-        triggerToast(emptyMsg);
-      } else {
-        const summaryAmount = Number(d.total || detectedHt || 0);
-        const okMsg = `Reçu analysé${d.provider ? ` (${d.provider})` : ''}${summaryAmount > 0 ? ` — ${summaryAmount.toFixed(2)} $` : ''} : champs pré-remplis !`;
-        setOcrStatus({ type: 'success', message: okMsg });
-        triggerToast('Reçu analysé par OCR : les champs ont été pré-remplis !');
-      }
-    } catch (err: any) {
-      const errMsg =
-        err?.name === 'AbortError'
-          ? "L'analyse OCR a pris trop de temps (30s). Essayez avec une photo plus nette ou plus légère."
-          : (err?.message || "Erreur lors de l'analyse OCR du reçu.");
-      setOcrStatus({ type: 'error', message: errMsg });
-      triggerToast(errMsg);
-    } finally {
-      window.clearTimeout(timeoutId);
-      setIsScanningOcr(false);
-    }
   };
 
   // Edit Expense state
@@ -1136,7 +1043,6 @@ export default function DeviceSimulator({
         setNewExpenseProvider('');
         setNewExpenseNotes('');
         setReceiptImg(null);
-        setOcrStatus(null);
         setScreen('expense_detail');
       } else {
         const newExp: Expense = {
@@ -1163,7 +1069,6 @@ export default function DeviceSimulator({
         setNewExpenseProvider('');
         setNewExpenseNotes('');
         setReceiptImg(null);
-        setOcrStatus(null);
         setScreen('expenses');
       }
     } catch (err) {
@@ -1203,13 +1108,11 @@ export default function DeviceSimulator({
     e.target.value = '';
     if (!file) return;
     try {
-      setOcrStatus({ type: 'loading', message: 'Compression et préparation de l’image...' });
-      const imgData = await prepareReceiptFileForOcr(file);
+      const imgData = await prepareReceiptFile(file);
       setReceiptImg(imgData);
-      await runExpenseOcr(imgData);
+      triggerToast('Justificatif ajouté !');
     } catch (err: any) {
       const msg = err?.message || "Impossible de traiter ce reçu.";
-      setOcrStatus({ type: 'error', message: msg });
       triggerToast(msg);
     }
   };
@@ -2320,56 +2223,6 @@ export default function DeviceSimulator({
             </div>
 
             <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-sm space-y-3.5 mb-4 text-left">
-              {/* Quick OCR Receipt Scanner Banner */}
-              <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200/80 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
-                    {isScanningOcr ? <Loader2 className="w-4 h-4 animate-spin" /> : <ScanLine className="w-4 h-4" />}
-                  </div>
-                  <div>
-                    <p className="text-xs font-extrabold text-slate-900">Scanner un reçu par OCR</p>
-                    <p className="text-[10px] text-slate-600 font-medium">
-                      {isScanningOcr ? 'Extraction automatique en cours...' : 'Prenez en photo ou importez un reçu pour remplir automatiquement.'}
-                    </p>
-                  </div>
-                </div>
-                <label className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition shrink-0 ${
-                  isScanningOcr
-                    ? 'bg-slate-200 text-slate-500 cursor-wait'
-                    : 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer shadow-xs'
-                }`}>
-                  {isScanningOcr ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
-                  <span>{isScanningOcr ? 'Analyse OCR...' : 'Scanner (OCR)'}</span>
-                  <input
-                    type="file"
-                    accept="image/*,.pdf"
-                    capture="environment"
-                    disabled={isScanningOcr}
-                    onChange={handleFileChange}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-              {ocrStatus && (
-                <div
-                  className={`rounded-xl px-3 py-2 text-[11px] font-bold flex items-center gap-2 border ${
-                    ocrStatus.type === 'loading'
-                      ? 'bg-blue-50 text-blue-800 border-blue-200'
-                      : ocrStatus.type === 'success'
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                      : 'bg-red-50 text-red-700 border-red-200'
-                  }`}
-                >
-                  {ocrStatus.type === 'loading' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : ocrStatus.type === 'success' ? (
-                    <Check className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>{ocrStatus.message}</span>
-                </div>
-              )}
               {/* Titre de la dépense */}
               <div>
                 <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Titre de la dépense</label>
@@ -2601,10 +2454,7 @@ export default function DeviceSimulator({
 
               {/* Receipt File upload */}
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Justificatif / Reçu (Photo ou document)</label>
-                  <span className="text-[9px] bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded font-bold">OCR Auto</span>
-                </div>
+                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Justificatif / Reçu (Photo ou document)</label>
                 <div className="flex items-center gap-3">
                   <label className="flex-1 bg-white hover:bg-slate-50 border border-dashed border-slate-300 hover:border-blue-500 rounded-lg px-3 py-2.5 text-center cursor-pointer flex flex-col items-center justify-center gap-1 transition">
                     <Upload className="w-4 h-4 text-slate-400" />
@@ -2615,15 +2465,6 @@ export default function DeviceSimulator({
                   </label>
                   {receiptImg && (
                     <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={isScanningOcr}
-                        onClick={() => runExpenseOcr(receiptImg)}
-                        className="px-2.5 py-2 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      >
-                        {isScanningOcr ? <Loader2 className="w-3 h-3 animate-spin" /> : <ScanLine className="w-3 h-3" />}
-                        <span>OCR</span>
-                      </button>
                       <div className="relative w-12 h-12 rounded-lg border border-slate-200 overflow-hidden shadow-sm flex-shrink-0">
                         {isSafeImageSrc(receiptImg) && (
                           <img src={isSafeImageSrc(receiptImg)} alt="Receipt preview" className="w-full h-full object-cover" />

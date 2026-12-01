@@ -1,5 +1,5 @@
 /**
- * Compresses and downscales receipt images client-side before sending to OCR and storing in Firestore.
+ * Compresses and downscales receipt images client-side before storing in Firestore.
  * Keeps receipt text crisp (~1400px max dimension) while reducing 5-12 MB mobile photos to ~150-300 KB.
  */
 
@@ -26,7 +26,7 @@ function loadImageElement(objectUrl: string): Promise<HTMLImageElement> {
   });
 }
 
-export async function prepareReceiptFileForOcr(file: File): Promise<string> {
+export async function prepareReceiptFile(file: File): Promise<string> {
   if (!file) {
     throw new Error('Aucun fichier sélectionné.');
   }
@@ -40,7 +40,7 @@ export async function prepareReceiptFileForOcr(file: File): Promise<string> {
 
   if (isPdf) {
     if (file.size > MAX_PDF_BYTES) {
-      throw new Error('Le PDF est trop volumineux pour l’OCR (maximum 8 Mo).');
+      throw new Error('Le PDF est trop volumineux (maximum 8 Mo).');
     }
     return readFileAsDataUrl(file);
   }

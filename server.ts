@@ -6,7 +6,6 @@ import Stripe from 'stripe';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, doc, setDoc, getDoc, updateDoc } from 'firebase/firestore';
 import fs from 'fs';
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { initializeApp as initializeAdminApp, getApps as getAdminApps, getApp as getAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth, Auth as AdminAuth } from 'firebase-admin/auth';
 import { createRegionIsolationMiddleware, AuthenticatedRegionRequest } from './src/middleware/regionSecurity';
@@ -322,7 +321,6 @@ function createRateLimiter(bucketName: string, maxRequests: number, windowMs: nu
 
 const adminRateLimiter = createRateLimiter('admin', 30, 60_000);
 const stripeRateLimiter = createRateLimiter('stripe', 20, 60_000);
-const ocrRateLimiter = createRateLimiter('ocr', 15, 60_000);
 
 app.use('/api', attachVerifiedFirebaseUser);
 
@@ -936,184 +934,6 @@ app.post('/api/stripe/create-invoice-payment', stripeRateLimiter, requireFirebas
   } catch (err: any) {
     console.error('[Stripe Invoice Payment] Error:', err);
     res.status(500).json({ error: err.message });
-  }
-});
-
-// -------------------------------------------------------------
-// 5B. EXPENSE RECEIPT OCR (Server-side Gemini API)
-// -------------------------------------------------------------
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-app.get('/api/ocr/health', (_req: Request, res: Response) => {
-  res.json({
-    geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
-    authVerifierReady: Boolean(adminAuth),
-    model: 'gemini-4-hydrogen',
-  });
-});
-
-app.post('/api/ocr/expense', ocrRateLimiter, requireFirebaseAuth, async (req: Request, res: Response): Promise<void> => {
-  try {
-    const geminiAi = getGeminiClient();
-    if (!geminiAi) {
-      res.status(503).json({
-        error: 'Service OCR indisponible : clé GEMINI_API_KEY non configurée sur le serveur.',
-      });
-      return;
-    }
-
-    const { imageData, mimeType: providedMimeType, region: rawRegion = 'canada' } = req.body || {};
-    if (!imageData || typeof imageData !== 'string') {
-      res.status(400).json({ error: 'Aucune image ou document de reçu fourni.' });
-      return;
-    }
-    const region = resolveActiveRegion(typeof rawRegion === 'string' ? rawRegion : 'canada');
-
-    let mimeType = typeof providedMimeType === 'string' && providedMimeType ? providedMimeType : 'image/jpeg';
-    let base64Payload = imageData.trim();
-
-    const dataUrlMatch = base64Payload.match(/^data:([^;]+);base64,(.+)$/s);
-    if (dataUrlMatch) {
-      mimeType = dataUrlMatch[1];
-      base64Payload = dataUrlMatch[2];
-    }
-
-    mimeType = mimeType.split(';')[0].trim().toLowerCase();
-    base64Payload = base64Payload.replace(/\s+/g, '');
-
-    if (!base64Payload || base64Payload.length > 15_000_000 || !/^[A-Za-z0-9+/=]+$/.test(base64Payload)) {
-      res.status(400).json({ error: 'Document de reçu invalide ou trop volumineux.' });
-      return;
-    }
-
-    const allowedMimeTypes = [
-      'image/jpeg',
-      'image/jpg',
-      'image/png',
-      'image/webp',
-      'image/heic',
-      'image/heif',
-      'application/pdf',
-    ];
-    if (!allowedMimeTypes.includes(mimeType)) {
-      res.status(400).json({ error: `Format non supporté pour l'OCR : ${mimeType}` });
-      return;
-    }
-
-    const ocrPromise = geminiAi.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
-              data: base64Payload,
-            },
-          },
-          {
-            text:
-              `Analyse ce reçu ou cette facture de dépense (région : ${region}) et extrais les informations comptables structurées. ` +
-              `Pour "category", choisis strictement parmi : Transport, Téléphone / Internet, Publicité, Fournitures de bureau, Logiciels, Repas d'affaires, Assurance, Frais bancaires, Services professionnels, Autre. ` +
-              `Pour "date", retourne le format YYYY-MM-DD si visible, sinon une chaîne vide. ` +
-              `Pour "amountHt", indique le sous-total avant taxes (ou calcule-le depuis total moins taxes). ` +
-              `Pour "tps", indique la TPS/TVH ou taxe principale si visible (sinon 0). ` +
-              `Pour "tvq", indique la TVQ/TVP si visible (sinon 0). ` +
-              `Pour "paymentMethod", choisis parmi : Carte bancaire, Carte de crédit, Virement bancaire, Comptant, Chèque.`,
-          },
-        ],
-      },
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        systemInstruction:
-          'Tu es un assistant comptable expert en lecture OCR rapide de reçus et factures commerciales. Retourne uniquement le JSON structuré avec les données exactes lues sur le document, sans inventer de montants.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            provider: { type: Type.STRING, description: 'Nom du fournisseur ou commerce' },
-            date: { type: Type.STRING, description: 'Date au format YYYY-MM-DD' },
-            category: { type: Type.STRING, description: 'Catégorie comptable correspondante' },
-            amountHt: { type: Type.NUMBER, description: 'Montant hors taxes (sous-total)' },
-            tps: { type: Type.NUMBER, description: 'Montant TPS / TVH / taxe principale' },
-            tvq: { type: Type.NUMBER, description: 'Montant TVQ / TVP / taxe provinciale' },
-            total: { type: Type.NUMBER, description: 'Montant total TTC payé' },
-            paymentMethod: { type: Type.STRING, description: 'Méthode de paiement détectée' },
-            notes: { type: Type.STRING, description: 'Courte description des articles principaux sur le reçu' },
-          },
-        },
-      },
-    });
-
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => {
-        const timeoutErr: any = new Error("Délai d'analyse dépassé (25s). Essayez avec une image plus nette ou plus légère.");
-        timeoutErr.status = 504;
-        reject(timeoutErr);
-      }, 25_000);
-    });
-
-    const response = await Promise.race([ocrPromise, timeoutPromise]);
-
-    const cleanedText = (response.text || '{}')
-      .trim()
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```$/i, '')
-      .trim();
-
-    let parsed: Record<string, any> = {};
-    try {
-      parsed = JSON.parse(cleanedText || '{}');
-    } catch {
-      parsed = {};
-    }
-
-    const tps = Number.isFinite(Number(parsed.tps)) ? Math.max(0, Number(parsed.tps)) : 0;
-    const tvq = Number.isFinite(Number(parsed.tvq)) ? Math.max(0, Number(parsed.tvq)) : 0;
-    const total = Number.isFinite(Number(parsed.total)) ? Math.max(0, Number(parsed.total)) : 0;
-    const rawHt = Number.isFinite(Number(parsed.amountHt)) ? Math.max(0, Number(parsed.amountHt)) : 0;
-    const amountHt = rawHt > 0 ? rawHt : (total > 0 ? Math.max(0, Number((total - tps - tvq).toFixed(2))) : 0);
-
-    res.json({
-      success: true,
-      data: {
-        provider: typeof parsed.provider === 'string' ? parsed.provider.trim() : '',
-        date: typeof parsed.date === 'string' ? parsed.date.trim() : '',
-        category: typeof parsed.category === 'string' && parsed.category.trim() ? parsed.category.trim() : 'Autre',
-        amountHt,
-        tps,
-        tvq,
-        total: total > 0 ? total : Number((amountHt + tps + tvq).toFixed(2)),
-        paymentMethod: typeof parsed.paymentMethod === 'string' && parsed.paymentMethod.trim() ? parsed.paymentMethod.trim() : 'Carte bancaire',
-        notes: typeof parsed.notes === 'string' ? parsed.notes.trim() : '',
-      },
-    });
-  } catch (err: any) {
-    console.error('[Expense OCR] Error:', err);
-    const rawStatus = Number(err?.status ?? err?.statusCode ?? err?.code);
-    const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
-    let message =
-      (typeof err?.message === 'string' && err.message.trim()) ||
-      (typeof err?.error?.message === 'string' && err.error.message.trim()) ||
-      "Erreur lors de l'analyse OCR du reçu.";
-    if (status === 400 || status === 403 || message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')) {
-      message = "Clé GEMINI_API_KEY invalide ou non autorisée. Vérifiez la configuration dans Settings > Secrets.";
-    } else if (status === 429 || message.includes('RESOURCE_EXHAUSTED')) {
-      message = "Limite de requêtes OCR atteinte momentanément. Réessayez dans quelques secondes.";
-    } else if (status === 404 || message.includes('NOT_FOUND')) {
-      message = "Modèle OCR temporairement indisponible côté serveur.";
-    }
-    res.status(status).json({ error: message });
   }
 });
 
