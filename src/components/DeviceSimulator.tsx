@@ -542,12 +542,22 @@ export default function DeviceSimulator({
         signal: controller.signal,
         body: JSON.stringify({ imageData: dataUrl, region: currentRegion }),
       });
-      const payload = await response.json().catch(() => ({}));
+      const rawBody = await response.text().catch(() => '');
+      let payload: any = {};
+      try {
+        payload = rawBody ? JSON.parse(rawBody) : {};
+      } catch {
+        payload = {};
+      }
       if (response.status === 401) {
         throw new Error("Session expirée ou non connectée : veuillez vous reconnecter pour utiliser l'OCR.");
       }
       if (!response.ok || !payload?.data) {
-        throw new Error(payload?.error || "Impossible d'analyser le reçu par OCR.");
+        throw new Error(
+          payload?.error ||
+          payload?.message ||
+          `Erreur serveur OCR (HTTP ${response.status}). Vérifiez votre connexion ou réessayez.`
+        );
       }
       const d = payload.data;
       if (d.provider) {

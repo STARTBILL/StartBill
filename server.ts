@@ -955,6 +955,14 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+app.get('/api/ocr/health', (_req: Request, res: Response) => {
+  res.json({
+    geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+    authVerifierReady: Boolean(adminAuth),
+    model: 'gemini-4-hydrogen',
+  });
+});
+
 app.post('/api/ocr/expense', ocrRateLimiter, requireFirebaseAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const geminiAi = getGeminiClient();
@@ -1092,15 +1100,33 @@ app.post('/api/ocr/expense', ocrRateLimiter, requireFirebaseAuth, async (req: Re
     });
   } catch (err: any) {
     console.error('[Expense OCR] Error:', err);
-    const status = Number(err?.status) || 500;
-    let message = err?.message || "Erreur lors de l'analyse OCR du reçu.";
-    if (status === 400 || status === 403) {
+    const rawStatus = Number(err?.status ?? err?.statusCode ?? err?.code);
+    const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
+    let message =
+      (typeof err?.message === 'string' && err.message.trim()) ||
+      (typeof err?.error?.message === 'string' && err.error.message.trim()) ||
+      "Erreur lors de l'analyse OCR du reçu.";
+    if (status === 400 || status === 403 || message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')) {
       message = "Clé GEMINI_API_KEY invalide ou non autorisée. Vérifiez la configuration dans Settings > Secrets.";
-    } else if (status === 429) {
+    } else if (status === 429 || message.includes('RESOURCE_EXHAUSTED')) {
       message = "Limite de requêtes OCR atteinte momentanément. Réessayez dans quelques secondes.";
+    } else if (status === 404 || message.includes('NOT_FOUND')) {
+      message = "Modèle OCR temporairement indisponible côté serveur.";
     }
     res.status(status).json({ error: message });
   }
+});
+
+// Ensure all /api errors always return JSON (never HTML error pages)
+app.use('/api', (err: any, _req: Request, res: Response, _next: NextFunction) => {
+  console.error('[API Error Middleware]:', err);
+  const rawStatus = Number(err?.status ?? err?.statusCode);
+  const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
+  const message =
+    err?.type === 'entity.too.large'
+      ? 'Fichier trop volumineux pour le serveur. Essayez une image plus légère.'
+      : (typeof err?.message === 'string' && err.message.trim()) || 'Erreur interne du serveur API.';
+  res.status(status).json({ error: message });
 });
 
 // -------------------------------------------------------------
