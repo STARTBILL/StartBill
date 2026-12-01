@@ -91,6 +91,9 @@ import ProtectedFeature from './ProtectedFeature';
 import { useRegionalContext } from '../context/RegionalContext';
 import { useAuth } from '../context/AuthContext';
 import { isSuperAdminEmail, SUPER_ADMIN_EMAIL } from '../lib/authSecurity';
+import { getAuthHeaders } from '../lib/authHeaders';
+import { prepareReceiptFileForOcr } from '../lib/imageCompression';
+import { openSafeExternalWindow, isSafeImageSrc } from '../lib/inputSecurity';
 import { getRegionalTaxConfig, calculateRegionalTaxes, TaxRegion } from '../lib/regionalTaxes';
 import { StartBillLogo, StartBillIcon } from './common/StartBillLogo';
 import { getUserCompaniesFromFirestore, saveUserCompaniesToFirestore } from '../lib/firebase';
@@ -507,6 +510,7 @@ export default function DeviceSimulator({
   const [newExpenseNotes, setNewExpenseNotes] = useState('');
   const [receiptImg, setReceiptImg] = useState<string | null>(null);
   const [isScanningOcr, setIsScanningOcr] = useState(false);
+  const [ocrStatus, setOcrStatus] = useState<{ type: 'loading' | 'success' | 'error'; message: string } | null>(null);
 
   // Auto-calculate Canadian taxes based on Province and HT amount
   const recalculateExpenseTaxes = (amountHtStr: string, province: string) => {
@@ -527,13 +531,21 @@ export default function DeviceSimulator({
   const runExpenseOcr = async (dataUrl: string) => {
     if (!dataUrl || isScanningOcr) return;
     setIsScanningOcr(true);
+    setOcrStatus({ type: 'loading', message: 'Analyse OCR du reçu en cours...' });
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 30_000);
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch('/api/ocr/expense', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        signal: controller.signal,
         body: JSON.stringify({ imageData: dataUrl, region: currentRegion }),
       });
       const payload = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        throw new Error("Session expirée ou non connectée : veuillez vous reconnecter pour utiliser l'OCR.");
+      }
       if (!response.ok || !payload?.data) {
         throw new Error(payload?.error || "Impossible d'analyser le reçu par OCR.");
       }
@@ -568,10 +580,27 @@ export default function DeviceSimulator({
           recalculateExpenseTaxes(detectedHt.toFixed(2), newExpenseProvince);
         }
       }
-      triggerToast('Reçu analysé par OCR : les champs ont été pré-remplis !');
+
+      const hasUsefulData = Boolean(d.provider || detectedHt > 0 || Number(d.total) > 0 || d.date || d.notes);
+      if (!hasUsefulData) {
+        const emptyMsg = "Aucun montant ou fournisseur lisible sur ce document. Essayez une photo plus nette.";
+        setOcrStatus({ type: 'error', message: emptyMsg });
+        triggerToast(emptyMsg);
+      } else {
+        const summaryAmount = Number(d.total || detectedHt || 0);
+        const okMsg = `Reçu analysé${d.provider ? ` (${d.provider})` : ''}${summaryAmount > 0 ? ` — ${summaryAmount.toFixed(2)} $` : ''} : champs pré-remplis !`;
+        setOcrStatus({ type: 'success', message: okMsg });
+        triggerToast('Reçu analysé par OCR : les champs ont été pré-remplis !');
+      }
     } catch (err: any) {
-      triggerToast(err?.message || "Erreur lors de l'analyse OCR du reçu.");
+      const errMsg =
+        err?.name === 'AbortError'
+          ? "L'analyse OCR a pris trop de temps (30s). Essayez avec une photo plus nette ou plus légère."
+          : (err?.message || "Erreur lors de l'analyse OCR du reçu.");
+      setOcrStatus({ type: 'error', message: errMsg });
+      triggerToast(errMsg);
     } finally {
+      window.clearTimeout(timeoutId);
       setIsScanningOcr(false);
     }
   };
@@ -1097,6 +1126,7 @@ export default function DeviceSimulator({
         setNewExpenseProvider('');
         setNewExpenseNotes('');
         setReceiptImg(null);
+        setOcrStatus(null);
         setScreen('expense_detail');
       } else {
         const newExp: Expense = {
@@ -1123,6 +1153,7 @@ export default function DeviceSimulator({
         setNewExpenseProvider('');
         setNewExpenseNotes('');
         setReceiptImg(null);
+        setOcrStatus(null);
         setScreen('expenses');
       }
     } catch (err) {
@@ -1157,18 +1188,20 @@ export default function DeviceSimulator({
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const imgData = reader.result as string;
-        setReceiptImg(imgData);
-        runExpenseOcr(imgData);
-      };
-      reader.readAsDataURL(file);
-    }
     e.target.value = '';
+    if (!file) return;
+    try {
+      setOcrStatus({ type: 'loading', message: 'Compression et préparation de l’image...' });
+      const imgData = await prepareReceiptFileForOcr(file);
+      setReceiptImg(imgData);
+      await runExpenseOcr(imgData);
+    } catch (err: any) {
+      const msg = err?.message || "Impossible de traiter ce reçu.";
+      setOcrStatus({ type: 'error', message: msg });
+      triggerToast(msg);
+    }
   };
 
   // Duplicate invoice
@@ -1415,8 +1448,8 @@ export default function DeviceSimulator({
               >
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <div className="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center text-blue-700 font-black text-xs border border-blue-200 group-hover:scale-105 transition overflow-hidden shrink-0">
-                    {companyLogo ? (
-                      <img src={companyLogo} alt="Logo" className="w-full h-full object-cover" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+                    {isSafeImageSrc(companyLogo) ? (
+                      <img src={isSafeImageSrc(companyLogo)} alt="Logo" className="w-full h-full object-cover" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }} />
                     ) : (
                       'F'
                     )}
@@ -1933,10 +1966,10 @@ export default function DeviceSimulator({
               <div className="flex flex-col sm:flex-row justify-between items-start gap-3 border-b border-slate-100 pb-3">
                 <div className="space-y-1">
                   {/* Company Logo from dynamic state (no icons or emojis) */}
-                  {companyLogo ? (
+                  {isSafeImageSrc(companyLogo) ? (
                     <div className="h-10 w-32 flex items-center justify-start overflow-hidden mb-1">
                       <img 
-                        src={companyLogo} 
+                        src={isSafeImageSrc(companyLogo)} 
                         alt={stripEmojis(companyName)} 
                         className="max-h-full max-w-full object-contain" 
                         onError={(e) => { 
@@ -2106,9 +2139,9 @@ export default function DeviceSimulator({
                   
                   {/* Real signature or handwritten fallback */}
                   <div className="h-10 w-28 flex items-center justify-center overflow-hidden mb-1 relative border border-slate-100 bg-slate-50/50 rounded-lg p-1">
-                    {companySignature ? (
+                    {isSafeImageSrc(companySignature) ? (
                       <img 
-                        src={companySignature} 
+                        src={isSafeImageSrc(companySignature)} 
                         alt="Signature" 
                         className="max-h-full max-w-full object-contain" 
                         onError={(e) => { 
@@ -2307,6 +2340,26 @@ export default function DeviceSimulator({
                   />
                 </label>
               </div>
+              {ocrStatus && (
+                <div
+                  className={`rounded-xl px-3 py-2 text-[11px] font-bold flex items-center gap-2 border ${
+                    ocrStatus.type === 'loading'
+                      ? 'bg-blue-50 text-blue-800 border-blue-200'
+                      : ocrStatus.type === 'success'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-red-50 text-red-700 border-red-200'
+                  }`}
+                >
+                  {ocrStatus.type === 'loading' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : ocrStatus.type === 'success' ? (
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{ocrStatus.message}</span>
+                </div>
+              )}
               {/* Titre de la dépense */}
               <div>
                 <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Titre de la dépense</label>
@@ -2562,7 +2615,9 @@ export default function DeviceSimulator({
                         <span>OCR</span>
                       </button>
                       <div className="relative w-12 h-12 rounded-lg border border-slate-200 overflow-hidden shadow-sm flex-shrink-0">
-                        <img src={receiptImg} alt="Receipt preview" className="w-full h-full object-cover" />
+                        {isSafeImageSrc(receiptImg) && (
+                          <img src={isSafeImageSrc(receiptImg)} alt="Receipt preview" className="w-full h-full object-cover" />
+                        )}
                         <button
                           type="button"
                           onClick={() => setReceiptImg(null)}
@@ -2825,9 +2880,9 @@ export default function DeviceSimulator({
             {/* Receipt Preview */}
             <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-sm mb-4">
               <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-2">Justificatif numérisé</h4>
-              {selectedExpense.receiptUrl || receiptImg ? (
+              {isSafeImageSrc(selectedExpense.receiptUrl || receiptImg) ? (
                 <div className="border border-slate-100 rounded-lg overflow-hidden max-h-36 flex items-center justify-center bg-slate-50 relative group">
-                  <img src={selectedExpense.receiptUrl || receiptImg || undefined} alt="Receipt image" className="object-contain max-h-36 w-full" />
+                  <img src={isSafeImageSrc(selectedExpense.receiptUrl || receiptImg)} alt="Receipt image" className="object-contain max-h-36 w-full" />
                 </div>
               ) : (
                 <div className="border-2 border-dashed border-slate-200 rounded-lg py-4 text-center bg-slate-50 text-[11px] text-slate-400">
@@ -4463,13 +4518,13 @@ export default function DeviceSimulator({
                     if (generated) {
                       triggerBlobDownload(generated.blob, generated.fileName);
                     }
-                    const to = emailRecipient.trim();
+                    const to = emailRecipient.trim().replace(/[\r\n?&<>'"\s\u0000-\u001F\u007F]/g, '');
                     const subj = encodeURIComponent(emailSubject || `Facture #${selectedInvoice.id}`);
                     const pdfNotice = generated
                       ? `\n\n[Pièce jointe PDF téléchargée : ${generated.fileName} — pensez à l'ajouter au courriel]`
                       : '';
                     const body = encodeURIComponent(`${emailMessage}${pdfNotice}`);
-                    window.open(`mailto:${to}?subject=${subj}&body=${body}`, '_blank');
+                    openSafeExternalWindow(`mailto:${to}?subject=${subj}&body=${body}`, ['mailto:']);
                     if (selectedInvoice.status !== 'Payée' && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'Partiellement payée' && selectedInvoice.status !== 'partial') {
                       await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
                     }
@@ -4497,7 +4552,7 @@ export default function DeviceSimulator({
                     const url = cleanPhone
                       ? `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodedText}`
                       : `https://api.whatsapp.com/send?text=${encodedText}`;
-                    window.open(url, '_blank');
+                    openSafeExternalWindow(url, ['https:']);
                     if (selectedInvoice.status !== 'Payée' && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'Partiellement payée' && selectedInvoice.status !== 'partial') {
                       await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
                     }
@@ -4519,7 +4574,7 @@ export default function DeviceSimulator({
                     const cleanPhone = whatsappRecipient.replace(/[^0-9]/g, '');
                     const encodedText = encodeURIComponent(finalText);
                     const url = cleanPhone ? `sms:${cleanPhone}?body=${encodedText}` : `sms:?body=${encodedText}`;
-                    window.open(url, '_blank');
+                    openSafeExternalWindow(url, ['sms:']);
                     if (selectedInvoice.status !== 'Payée' && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'Partiellement payée' && selectedInvoice.status !== 'partial') {
                       await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
                     }

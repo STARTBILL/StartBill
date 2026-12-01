@@ -35,6 +35,7 @@ import { REGIONS } from '../data/regions';
 import { DEFAULT_PRODUCTS_CANADA } from '../data/defaultProducts';
 import { downloadInvoicePdf, generateInvoicePdfFile, triggerBlobDownload, stripEmojis } from '../lib/pdfGenerator';
 import { createInvoiceOnlinePayment } from '../lib/stripeService';
+import { openSafeExternalWindow, isSafeImageSrc, isSafeStripeRedirectUrl } from '../lib/inputSecurity';
 import { StartBillLogo } from './common/StartBillLogo';
 import { Button } from './ui/Button';
 import { Card, CardHeader, CardTitle, CardContent } from './ui/Card';
@@ -283,13 +284,13 @@ export default function InvoicesPage({
       triggerBlobDownload(generated.blob, generated.fileName);
     }
 
-    const to = recipient.trim();
+    const to = recipient.trim().replace(/[\r\n?&<>'"\s\u0000-\u001F\u007F]/g, '');
     const subj = encodeURIComponent(subject || `Facture #${inv.id}`);
     const pdfNotice = generated
       ? `\n\n[Pièce jointe PDF téléchargée : ${generated.fileName} — pensez à l'ajouter au courriel]`
       : '';
     const body = encodeURIComponent(`${messageBody}${pdfNotice}`);
-    window.open(`mailto:${to}?subject=${subj}&body=${body}`, '_blank');
+    openSafeExternalWindow(`mailto:${to}?subject=${subj}&body=${body}`, ['mailto:']);
     triggerToast(
       generated
         ? `PDF ${generated.fileName} téléchargé et messagerie ouverte pour l'envoi à ${to || 'votre client'} !`
@@ -309,7 +310,7 @@ export default function InvoicesPage({
     const url = clientPhone 
       ? `https://api.whatsapp.com/send?phone=${clientPhone}&text=${text}` 
       : `https://api.whatsapp.com/send?text=${text}`;
-    window.open(url, '_blank');
+    openSafeExternalWindow(url, ['https:']);
     triggerToast(`Ouverture de WhatsApp avec le lien direct de la facture ${inv.id}...`);
   };
 
@@ -333,7 +334,7 @@ export default function InvoicesPage({
       `Bonjour ${inv.clientName}, voici le lien de votre facture #${inv.id} (${inv.total.toFixed(2)} $ CAD) : ${invoiceUrl} (Échéance : ${inv.dueDate || inv.date}).`
     );
     const url = clientPhone ? `sms:${clientPhone}?body=${text}` : `sms:?body=${text}`;
-    window.open(url, '_blank');
+    openSafeExternalWindow(url, ['sms:']);
     try {
       if (inv.status !== 'Payée' && inv.status !== 'paid' && inv.status !== 'Partiellement payée' && inv.status !== 'partial') {
         await onUpdateInvoiceStatus(inv.id, 'Envoyée');
@@ -348,7 +349,7 @@ export default function InvoicesPage({
     if (e) e.stopPropagation();
     const shareText = encodeURIComponent(`Facture #${inv.id} pour ${inv.clientName} - Montant : ${inv.total.toFixed(2)} $ CAD`);
     const shareUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(getInvoiceDirectUrl(inv.id))}&quote=${shareText}`;
-    window.open(shareUrl, '_blank');
+    openSafeExternalWindow(shareUrl, ['https:']);
     triggerToast('Ouverture du partage Facebook...');
   };
 
@@ -648,10 +649,10 @@ export default function InvoicesPage({
             {/* Header: Seller Company Info (strictly emoji-free & icon-free) */}
             <div className="flex flex-col md:flex-row justify-between items-start border-b border-secondary-100 pb-3.5 gap-3">
               <div>
-                {activeCompany?.logoUrl ? (
+                {isSafeImageSrc(activeCompany?.logoUrl) ? (
                   <div className="h-10 w-32 flex items-center justify-start overflow-hidden mb-1.5">
                     <img
-                      src={activeCompany.logoUrl}
+                      src={isSafeImageSrc(activeCompany?.logoUrl)}
                       alt={stripEmojis(activeCompany?.companyName || 'Entreprise')}
                       className="max-h-full max-w-full object-contain"
                       onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
@@ -1137,7 +1138,7 @@ export default function InvoicesPage({
                       const url = cleanPhone
                         ? `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodedText}`
                         : `https://api.whatsapp.com/send?text=${encodedText}`;
-                      window.open(url, '_blank');
+                      openSafeExternalWindow(url, ['https:']);
                       try {
                         if (selectedInvoice.status !== 'Payée' && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'Partiellement payée' && selectedInvoice.status !== 'partial') {
                           await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
@@ -1163,7 +1164,7 @@ export default function InvoicesPage({
                       const cleanPhone = whatsappRecipient.replace(/[^0-9]/g, '');
                       const encodedText = encodeURIComponent(finalText);
                       const url = cleanPhone ? `sms:${cleanPhone}?body=${encodedText}` : `sms:?body=${encodedText}`;
-                      window.open(url, '_blank');
+                      openSafeExternalWindow(url, ['sms:']);
                       try {
                         if (selectedInvoice.status !== 'Payée' && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'Partiellement payée' && selectedInvoice.status !== 'partial') {
                           await onUpdateInvoiceStatus(selectedInvoice.id, 'Envoyée');
@@ -1956,9 +1957,9 @@ export default function InvoicesPage({
 
               <div className="flex flex-col gap-2 pt-1">
                 <a
-                  href={stripePaymentModal.url}
+                  href={isSafeStripeRedirectUrl(stripePaymentModal.url) ? stripePaymentModal.url : '#'}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs shadow-xs text-center flex items-center justify-center gap-2 cursor-pointer transition"
                 >
                   <CreditCard className="w-4 h-4" />
@@ -1971,7 +1972,7 @@ export default function InvoicesPage({
                     const message = encodeURIComponent(
                       `Bonjour ${stripePaymentModal.clientName},\n\nVous pouvez régler en ligne votre facture #${stripePaymentModal.invoiceId} d'un montant de ${stripePaymentModal.amount.toFixed(2)} $ via ce lien sécurisé Stripe :\n${stripePaymentModal.url}\n\nMerci de votre confiance !`
                     );
-                    window.open(`https://api.whatsapp.com/send?text=${message}`, '_blank');
+                    openSafeExternalWindow(`https://api.whatsapp.com/send?text=${message}`, ['https:']);
                   }}
                   className="w-full py-2.5 px-4 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl font-bold text-xs text-center flex items-center justify-center gap-2 cursor-pointer transition"
                 >
@@ -1988,7 +1989,7 @@ export default function InvoicesPage({
                 <a
                   href="https://docs.stripe.com/keys#access-policies"
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="text-indigo-600 hover:underline"
                 >
                   docs.stripe.com

@@ -56,9 +56,10 @@ export default function AdminDashboard({
   triggerToast,
   invoices = [],
 }: AdminDashboardProps) {
-  const { user: authUser, firebaseUser } = useAuth();
+  const { user: authUser, firebaseUser, emailVerified, sendVerificationEmail } = useAuth();
   const currentEmail = (authUser?.email || firebaseUser?.email || '').trim().toLowerCase();
-  const isAuthorized = isSuperAdminEmail(currentEmail);
+  const isAuthorized = Boolean(firebaseUser && !firebaseUser.isAnonymous && isSuperAdminEmail(currentEmail));
+  const [sendingVerification, setSendingVerification] = useState(false);
 
   // Active module in the 24 modules list
   const [activeModule, setActiveModule] = useState<AdminModuleId>('ceo_dashboard');
@@ -220,6 +221,47 @@ export default function AdminDashboard({
 
         {/* Scrollable Viewport */}
         <main className="flex-1 overflow-y-auto p-4 md:p-6 lg:p-8 space-y-6">
+          {!isAuthorized ? (
+            <div className="max-w-lg mx-auto mt-12 p-6 bg-[#0B1528] border border-rose-500/40 rounded-2xl text-center space-y-3">
+              <AlertTriangle className="w-8 h-8 text-rose-400 mx-auto" />
+              <h2 className="text-lg font-bold text-white">Accès Administrateur refusé</h2>
+              <p className="text-xs text-slate-300">
+                Une session Firebase authentifiée autorisée est requise pour consulter cet espace.
+              </p>
+            </div>
+          ) : (
+            <>
+              {firebaseUser && !emailVerified && (
+                <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="text-xs text-amber-100">
+                      <p className="font-bold">Vérification d'adresse courriel requise pour les règles Firestore</p>
+                      <p className="text-amber-200/80 mt-0.5">
+                        Votre compte administrateur est connecté, mais son courriel n'est pas encore vérifié. Cliquez sur le lien reçu par courriel pour activer les lectures administrateur en base de données.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={sendingVerification}
+                    onClick={async () => {
+                      setSendingVerification(true);
+                      try {
+                        await sendVerificationEmail();
+                        triggerToast('Lien de vérification envoyé à votre adresse courriel.');
+                      } catch (e: any) {
+                        triggerToast(e?.message || "Impossible d'envoyer le courriel de vérification.");
+                      } finally {
+                        setSendingVerification(false);
+                      }
+                    }}
+                    className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl shrink-0 cursor-pointer transition disabled:opacity-50"
+                  >
+                    {sendingVerification ? 'Envoi...' : 'Envoyer le lien'}
+                  </button>
+                </div>
+              )}
           {/* Module 01: Tableau de bord CEO */}
           {activeModule === 'ceo_dashboard' && (
             <CeoDashboardView
@@ -419,6 +461,8 @@ export default function AdminDashboard({
                 triggerToast={triggerToast}
               />
             )}
+            </>
+          )}
         </main>
       </div>
 

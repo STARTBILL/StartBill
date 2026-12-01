@@ -49,6 +49,7 @@ import { getRegionalTaxConfig, saveRegionalTaxConfig, RegionalTaxConfig } from '
 import { LEGAL_COMPANY_INFO } from '../data/legalDocuments';
 import { FEATURE_FLAGS } from '../config/featureFlags';
 import { auth, saveUserCompaniesToFirestore } from '../lib/firebase';
+import { isSafeImageSrc } from '../lib/inputSecurity';
 
 export type SupportedRegion = 'canada' | 'afrique' | 'haiti';
 
@@ -884,9 +885,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <label className="text-[10px] font-bold text-slate-500 uppercase block">Logo officiel</label>
               <div className="flex items-center gap-3">
                 <div className="w-16 h-16 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center overflow-hidden p-1 shrink-0">
-                  {companyLogo ? (
+                  {isSafeImageSrc(companyLogo) ? (
                     <img 
-                      src={companyLogo} 
+                      src={isSafeImageSrc(companyLogo)} 
                       alt="Logo" 
                       className="w-full h-full object-contain" 
                       onError={(e) => { (e.target as HTMLImageElement).src = "/startbill-logo.svg"; }} 
@@ -933,9 +934,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <label className="text-[10px] font-bold text-slate-500 uppercase block">Signature autorisée</label>
               <div className="flex items-center gap-3">
                 <div className="w-16 h-16 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center overflow-hidden p-1 shrink-0">
-                  {companySignature ? (
+                  {isSafeImageSrc(companySignature) ? (
                     <img 
-                      src={companySignature} 
+                      src={isSafeImageSrc(companySignature)} 
                       alt="Signature" 
                       className="w-full h-full object-contain" 
                       onError={(e) => { (e.target as HTMLImageElement).src = "https://lh3.googleusercontent.com/d/1B0q88Z-b6RCHH_h_V6f578H8i2VfEw9u"; }} 

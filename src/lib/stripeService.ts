@@ -3,6 +3,8 @@
  * Communicates with backend endpoints (/api/stripe/*) configured with Restricted Keys
  * and Access Policies (https://docs.stripe.com/keys#access-policies).
  */
+import { getAuthHeaders } from './authHeaders';
+import { isSafeStripeRedirectUrl } from './inputSecurity';
 
 export interface StripeConfigResponse {
   publishableKey: string;
@@ -129,9 +131,10 @@ export async function getStripeConfig(): Promise<StripeConfigResponse> {
  */
 export async function verifyStripeAccessPolicies(candidateKey?: string): Promise<StripePolicyVerificationResult> {
   try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch('/api/stripe/verify-access-policies', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ candidateKey }),
     });
     const data = await res.json();
@@ -165,9 +168,10 @@ export async function updateStripeAdminKeys(keys: StripeAdminKeyUpdate): Promise
   config?: StripeConfigResponse;
 }> {
   try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch('/api/stripe/admin/update-keys', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(keys),
     });
     return await res.json();
@@ -189,9 +193,10 @@ export async function testCreateDemoCheckout(): Promise<{
   error?: string;
 }> {
   try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch('/api/stripe/create-checkout-session', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         planId: 'start',
         interval: 'monthly',
@@ -217,11 +222,10 @@ export async function startStripeCheckout(params: CheckoutSessionParams): Promis
   isMockMode?: boolean;
 }> {
   try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch('/api/stripe/create-checkout-session', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify(params),
     });
 
@@ -235,14 +239,14 @@ export async function startStripeCheckout(params: CheckoutSessionParams): Promis
       };
     }
 
-    if (data.url) {
+    if (data.url && isSafeStripeRedirectUrl(data.url)) {
       window.location.href = data.url;
       return { success: true, url: data.url };
     }
 
     return {
       success: false,
-      error: 'URL de session Stripe introuvable.',
+      error: data.url ? 'URL de redirection Stripe non autorisée.' : 'URL de session Stripe introuvable.',
     };
   } catch (err: any) {
     console.error('[Stripe Client] Checkout error:', err);
@@ -255,18 +259,19 @@ export async function startStripeCheckout(params: CheckoutSessionParams): Promis
 
 export async function openBillingPortal(customerId: string): Promise<{ success: boolean; error?: string }> {
   try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch('/api/stripe/create-portal-session', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ customerId }),
     });
 
     const data = await res.json();
-    if (data.url) {
+    if (data.url && isSafeStripeRedirectUrl(data.url)) {
       window.location.href = data.url;
       return { success: true };
     }
-    return { success: false, error: data.error || 'Erreur portail client' };
+    return { success: false, error: data.error || 'URL portail client invalide ou refusée' };
   } catch (err: any) {
     return { success: false, error: err.message };
   }
@@ -280,14 +285,15 @@ export async function createInvoiceOnlinePayment(params: {
   currency?: string;
 }): Promise<{ success: boolean; url?: string; error?: string }> {
   try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch('/api/stripe/create-invoice-payment', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(params),
     });
 
     const data = await res.json();
-    if (data.url) {
+    if (data.url && isSafeStripeRedirectUrl(data.url)) {
       return { success: true, url: data.url };
     }
     return { success: false, error: data.error || 'Erreur génération lien Stripe' };

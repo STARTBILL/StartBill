@@ -76,6 +76,23 @@ export default function LoginPage({
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [lockoutUntil, setLockoutUntil] = useState<number>(0);
+  const [lockoutRemainingSec, setLockoutRemainingSec] = useState<number>(0);
+
+  React.useEffect(() => {
+    if (!lockoutUntil || lockoutUntil <= Date.now()) {
+      setLockoutRemainingSec(0);
+      return;
+    }
+    const updateTimer = () => {
+      const remaining = Math.max(0, Math.ceil((lockoutUntil - Date.now()) / 1000));
+      setLockoutRemainingSec(remaining);
+    };
+    updateTimer();
+    const interval = setInterval(updateTimer, 1000);
+    return () => clearInterval(interval);
+  }, [lockoutUntil]);
 
   const regionDemonym = 
     activeRegion === 'canada' ? 'canadiens' :
@@ -129,6 +146,12 @@ export default function LoginPage({
       }
     }
 
+    if (authMode === 'login' && lockoutUntil > Date.now()) {
+      const waitSec = Math.max(1, Math.ceil((lockoutUntil - Date.now()) / 1000));
+      setErrorMessage(`Trop de tentatives infructueuses. Patientez ${waitSec} secondes avant de réessayer.`);
+      return;
+    }
+
     setIsLoading(true);
     try {
       if (authMode === 'signup') {
@@ -150,6 +173,8 @@ export default function LoginPage({
       } else {
         // Mode Login
         const profile = await loginWithEmail(email, password);
+        setFailedAttempts(0);
+        setLockoutUntil(0);
         if (profile.isSuperAdmin) {
           triggerToast('Connexion Super Administrateur confirmée !');
           setScreen('admin');
@@ -160,8 +185,19 @@ export default function LoginPage({
       }
     } catch (err: any) {
       console.error('Auth error:', err);
+      if (authMode === 'login') {
+        const nextAttempts = failedAttempts + 1;
+        setFailedAttempts(nextAttempts);
+        if (nextAttempts >= 5) {
+          const cooldownSeconds = Math.min(300, 30 * Math.pow(2, Math.floor((nextAttempts - 5) / 2)));
+          setLockoutUntil(Date.now() + cooldownSeconds * 1000);
+        }
+      }
       if (err.code === 'auth/email-already-in-use') {
         setErrorMessage('Cette adresse courriel est déjà utilisée. Connectez-vous.');
+      } else if (err.code === 'auth/too-many-requests') {
+        setLockoutUntil(Date.now() + 60000);
+        setErrorMessage('Trop de tentatives de connexion détectées. Par sécurité, veuillez patienter 60 secondes avant de réessayer.');
       } else if (err.code === 'auth/wrong-password' || err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential') {
         setErrorMessage('Courriel ou mot de passe incorrect.');
       } else if (err.code === 'auth/password-does-not-meet-requirements' || err.code === 'auth/weak-password') {
@@ -676,11 +712,13 @@ export default function LoginPage({
 
               <button
                 type="submit"
-                disabled={isLoading}
-                className="w-full h-11 bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-bold rounded-xl shadow-md shadow-blue-500/20 transition flex items-center justify-center gap-2 cursor-pointer text-xs mt-3"
+                disabled={isLoading || (authMode === 'login' && lockoutRemainingSec > 0)}
+                className="w-full h-11 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 active:scale-[0.99] text-white font-bold rounded-xl shadow-md shadow-blue-500/20 transition flex items-center justify-center gap-2 cursor-pointer text-xs mt-3"
               >
                 {isLoading ? (
                   <span className="inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                ) : authMode === 'login' && lockoutRemainingSec > 0 ? (
+                  <span>Verrouillé ({lockoutRemainingSec}s)</span>
                 ) : (
                   <>
                     <span>{authMode === 'signup' ? 'Créer mon compte' : 'Se connecter'}</span>

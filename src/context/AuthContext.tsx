@@ -8,7 +8,8 @@ import {
   getRedirectResult,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
-  updateProfile
+  updateProfile,
+  sendEmailVerification
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db, googleProvider } from '../lib/firebase';
@@ -39,6 +40,7 @@ interface AuthContextType {
   userPlan: UserPlan;
   userRole: UserRole;
   isSuperAdmin: boolean;
+  emailVerified: boolean;
   loginWithEmail: (email: string, pass: string) => Promise<UserProfile>;
   registerWithEmail: (
     email: string, 
@@ -51,7 +53,7 @@ interface AuthContextType {
     }
   ) => Promise<UserProfile>;
   loginWithGoogle: (forceRedirect?: boolean) => Promise<UserProfile>;
-  loginDirectGoogleAccount: (googleEmail?: string, displayName?: string) => Promise<UserProfile>;
+  sendVerificationEmail: () => Promise<void>;
   updateUserPlan: (newPlan: UserPlan) => Promise<void>;
   signOutUser: () => Promise<void>;
   canAccess: (feature: FeatureKey, requiredPlan?: UserPlan) => boolean;
@@ -64,10 +66,11 @@ const AuthContext = createContext<AuthContextType>({
   userPlan: 'free',
   userRole: 'user',
   isSuperAdmin: false,
+  emailVerified: false,
   loginWithEmail: async () => { throw new Error('Not initialized'); },
   registerWithEmail: async () => { throw new Error('Not initialized'); },
   loginWithGoogle: async (_forceRedirect?: boolean) => { throw new Error('Not initialized'); },
-  loginDirectGoogleAccount: async () => { throw new Error('Not initialized'); },
+  sendVerificationEmail: async () => {},
   updateUserPlan: async () => {},
   signOutUser: async () => {},
   canAccess: () => true,
@@ -169,31 +172,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const loginWithEmail = async (email: string, pass: string): Promise<UserProfile> => {
     const normalizedEmail = email.trim().toLowerCase();
-    let cred;
-    try {
-      cred = await signInWithEmailAndPassword(auth, normalizedEmail, pass);
-    } catch (err: any) {
-      // Auto-provision demo and administrator accounts on first attempt
-      if (
-        (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential') &&
-        (isSuperAdminEmail(normalizedEmail) || normalizedEmail.includes('demo.'))
-      ) {
-        try {
-          const isSuper = isSuperAdminEmail(normalizedEmail);
-          const inferredRegion = normalizedEmail.includes('afrique') ? 'afrique' : normalizedEmail.includes('haiti') ? 'haiti' : 'canada';
-          const initialRegion = resolveActiveRegion(inferredRegion);
-          return await registerWithEmail(normalizedEmail, pass, {
-            fullName: isSuper ? 'Ferline ZOGNI' : 'Utilisateur Démo',
-            companyName: isSuper ? 'STARTBILL Inc.' : 'Entreprise Démo',
-            region: initialRegion
-          });
-        } catch (regErr) {
-          // If creation failed, rethrow original error
-          throw err;
-        }
-      }
-      throw err;
-    }
+    const cred = await signInWithEmailAndPassword(auth, normalizedEmail, pass);
 
     const fbUser = cred.user;
     const isSuper = isSuperAdminEmail(fbUser.email);
@@ -205,16 +184,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (snap.exists()) {
         profileData = snap.data();
       } else {
-        // Seed initial user document
+        // Seed initial user document without self-elevating privileged DB role
         const inferredRegion = normalizedEmail.includes('afrique') ? 'afrique' : normalizedEmail.includes('haiti') ? 'haiti' : 'canada';
         const initialRegion = resolveActiveRegion(inferredRegion);
         profileData = {
           uid: fbUser.uid,
           email: fbUser.email,
-          role: isSuper ? 'admin' : 'user',
-          plan: isSuper ? 'enterprise' : 'free',
+          role: 'user',
+          plan: 'free',
           region: initialRegion,
-          fullName: isSuper ? 'Ferline ZOGNI' : '',
+          fullName: isSuper ? 'Ferline ZOGNI' : (fbUser.displayName || ''),
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         };
@@ -283,12 +262,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const effectiveRole: UserRole = isSuper ? 'admin' : 'user';
     const effectivePlan: UserPlan = isSuper ? 'enterprise' : 'free';
 
-    // Stockage immuable de la région dans le profil utilisateur Firestore
+    // Stockage immuable de la région et rôle de base non privilégié à l'inscription
     const userProfileData: any = {
       uid: fbUser.uid,
       email: normalizedEmail,
-      role: effectiveRole,
-      plan: effectivePlan,
+      role: 'user',
+      plan: 'free',
       fullName: extra?.fullName || '',
       companyName: extra?.companyName || '',
       phone: extra?.phone || '',
@@ -299,6 +278,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     await setDoc(doc(db, 'users', fbUser.uid), userProfileData, { merge: true });
+
+    try {
+      await sendEmailVerification(fbUser);
+    } catch {}
 
     const newProfile: UserProfile = {
       uid: fbUser.uid,
@@ -343,8 +326,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const initialProfile = {
           uid: fbUser.uid,
           email: fbUser.email,
-          role: effectiveRole,
-          plan: isSuper ? 'enterprise' : 'free',
+          role: 'user',
+          plan: 'free',
           fullName: fbUser.displayName || (isSuper ? 'Super Administrateur StartBill' : ''),
           phone: fbUser.phoneNumber || '',
           region: 'canada',
@@ -408,114 +391,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const loginDirectGoogleAccount = async (googleEmail: string = 'contact.startbill@gmail.com', displayName?: string): Promise<UserProfile> => {
-    const normalizedEmail = googleEmail.trim().toLowerCase();
-    const isSuper = isSuperAdminEmail(normalizedEmail);
-    const safeUid = 'g_' + btoa(normalizedEmail).replace(/[+/=]/g, '').slice(0, 24);
-    const userDocRef = doc(db, 'users', safeUid);
-    let profile: UserProfile;
-
-    try {
-      const snap = await getDoc(userDocRef);
-      if (snap.exists()) {
-        const data = snap.data();
-        profile = {
-          uid: safeUid,
-          email: normalizedEmail,
-          plan: isSuper ? 'enterprise' : ((data.plan as UserPlan) || 'free'),
-          role: isSuper ? 'admin' : ((data.role as UserRole) || 'user'),
-          fullName: data.fullName || displayName || (isSuper ? 'Super Administrateur StartBill' : 'Utilisateur Google'),
-          companyName: data.companyName || (isSuper ? 'StartBill HQ' : 'Mon Entreprise'),
-          phone: data.phone || undefined,
-          region: data.region || 'canada',
-          isAnonymous: false,
-          isSuperAdmin: isSuper
-        };
-      } else {
-        const effectiveRole: UserRole = isSuper ? 'admin' : 'user';
-        const initialProfile = {
-          uid: safeUid,
-          email: normalizedEmail,
-          role: effectiveRole,
-          plan: isSuper ? 'enterprise' : 'free',
-          fullName: displayName || (isSuper ? 'Super Administrateur StartBill' : 'Utilisateur Google'),
-          companyName: isSuper ? 'StartBill HQ' : 'Mon Entreprise',
-          region: 'canada',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
-        };
-        await setDoc(userDocRef, initialProfile, { merge: true });
-
-        profile = {
-          uid: safeUid,
-          email: normalizedEmail,
-          plan: isSuper ? 'enterprise' : 'free',
-          role: effectiveRole,
-          fullName: displayName || (isSuper ? 'Super Administrateur StartBill' : 'Utilisateur Google'),
-          companyName: isSuper ? 'StartBill HQ' : 'Mon Entreprise',
-          region: 'canada',
-          isAnonymous: false,
-          isSuperAdmin: isSuper
-        };
-      }
-    } catch {
-      profile = {
-        uid: safeUid,
-        email: normalizedEmail,
-        plan: isSuper ? 'enterprise' : 'free',
-        role: isSuper ? 'admin' : 'user',
-        fullName: displayName || (isSuper ? 'Super Administrateur StartBill' : 'Utilisateur Google'),
-        companyName: isSuper ? 'StartBill HQ' : 'Mon Entreprise',
-        region: 'canada',
-        isAnonymous: false,
-        isSuperAdmin: isSuper
-      };
+  const sendVerificationEmail = async () => {
+    if (auth.currentUser) {
+      await sendEmailVerification(auth.currentUser);
     }
-
-    try {
-      localStorage.setItem('startbill_active_user', JSON.stringify(profile));
-      localStorage.setItem('startbill_user_plan', profile.plan);
-      localStorage.setItem('startbill_is_pro', (profile.plan === 'pro' || profile.plan === 'enterprise') ? 'true' : 'false');
-      localStorage.setItem('company_name', profile.companyName || 'StartBill');
-      if (profile.fullName) localStorage.setItem('company_owner', profile.fullName);
-    } catch {}
-
-    setUser(profile);
-    return profile;
   };
 
   const updateUserPlan = async (newPlan: UserPlan) => {
+    const safePlan: UserPlan =
+      newPlan === 'start' || newPlan === 'pro' ? newPlan : 'free';
+
     try {
-      localStorage.setItem('startbill_user_plan', newPlan);
-      localStorage.setItem('startbill_is_pro', (newPlan === 'pro' || newPlan === 'enterprise') ? 'true' : 'false');
+      localStorage.setItem('startbill_user_plan', safePlan);
+      localStorage.setItem('startbill_is_pro', safePlan === 'pro' ? 'true' : 'false');
     } catch {}
 
-    setUser(prev => prev ? { ...prev, plan: newPlan } : {
-      uid: 'demo_user',
-      email: null,
-      plan: newPlan,
-      role: 'user',
-      isAnonymous: false,
-      isSuperAdmin: false
-    });
+    setUser(prev => prev ? { ...prev, plan: prev.isSuperAdmin ? 'enterprise' : safePlan } : null);
 
-    const targetUid = firebaseUser?.uid || user?.uid;
+    const targetUid = firebaseUser?.uid;
     if (!targetUid) return;
 
     try {
       const userDocRef = doc(db, 'users', targetUid);
       await setDoc(userDocRef, {
-        plan: newPlan,
+        plan: safePlan,
         updatedAt: new Date().toISOString()
       }, { merge: true });
 
-      // Also create or update subscription record in Firestore
       const subId = `sub_${targetUid}`;
       await setDoc(doc(db, 'subscriptions', subId), {
         id: subId,
         userId: targetUid,
         userEmail: user?.email || firebaseUser?.email || '',
-        plan: newPlan,
+        plan: safePlan,
         status: 'active',
         updatedAt: new Date().toISOString()
       }, { merge: true });
@@ -526,12 +434,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOutUser = async () => {
     await signOut(auth);
+    try {
+      localStorage.removeItem('startbill_active_user');
+      localStorage.removeItem('startbill_user_plan');
+      localStorage.removeItem('startbill_is_pro');
+    } catch {}
     setUser(null);
   };
 
   const userPlan: UserPlan = user?.plan || 'free';
   const userRole: UserRole = user?.role || 'user';
   const isSuperAdmin: boolean = Boolean(user?.isSuperAdmin || isSuperAdminEmail(user?.email || firebaseUser?.email));
+  const emailVerified: boolean = Boolean(firebaseUser?.emailVerified);
 
   const canAccess = (feature: FeatureKey, requiredPlan?: UserPlan): boolean => {
     if (isSuperAdmin) return true;
@@ -546,10 +460,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       userPlan,
       userRole,
       isSuperAdmin,
+      emailVerified,
       loginWithEmail,
       registerWithEmail,
       loginWithGoogle,
-      loginDirectGoogleAccount,
+      sendVerificationEmail,
       updateUserPlan,
       signOutUser,
       canAccess

@@ -6,9 +6,10 @@ import Stripe from 'stripe';
 import { initializeApp } from 'firebase/app';
 import { getFirestore, doc, setDoc, getDoc, updateDoc } from 'firebase/firestore';
 import fs from 'fs';
-import bcrypt from 'bcryptjs';
-import { GoogleGenAI, Type } from '@google/genai';
-import { createRegionIsolationMiddleware } from './src/middleware/regionSecurity';
+import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { initializeApp as initializeAdminApp, getApps as getAdminApps, getApp as getAdminApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth, Auth as AdminAuth } from 'firebase-admin/auth';
+import { createRegionIsolationMiddleware, AuthenticatedRegionRequest } from './src/middleware/regionSecurity';
 import { resolveActiveRegion } from './src/config/featureFlags';
 
 dotenv.config();
@@ -19,18 +20,28 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-// Initialize Firebase server connection for syncing Stripe subscriptions
+// Initialize Firebase Client SDK (for public/webhook Firestore ops) & Firebase Admin Auth (verifyIdToken only - zero IAM needed)
 let db: any = null;
+let adminAuth: AdminAuth | null = null;
 try {
   const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  let projectId = (process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
   if (fs.existsSync(firebaseConfigPath)) {
     const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8'));
-    const fbApp = initializeApp(firebaseConfig, 'stripe-server-app');
-    db = getFirestore(fbApp, firebaseConfig.firestoreDatabaseId);
-    console.log('[Stripe Server] Connected to Firestore database for subscription sync.');
+    if (firebaseConfig?.projectId && firebaseConfig.projectId !== 'remixed-project-id') {
+      projectId = firebaseConfig.projectId;
+      const fbApp = initializeApp(firebaseConfig, 'stripe-server-app');
+      db = getFirestore(fbApp, firebaseConfig.firestoreDatabaseId);
+      console.log('[Stripe Server] Connected to Firestore database for subscription sync.');
+    }
+  }
+  if (projectId) {
+    const adminApp = getAdminApps().length ? getAdminApp() : initializeAdminApp({ projectId });
+    adminAuth = getAdminAuth(adminApp);
+    console.log(`[Auth Server] Firebase ID token verifier initialized for project "${projectId}".`);
   }
 } catch (err: any) {
-  console.warn('[Stripe Server] Firestore init warning:', err.message);
+  console.warn('[Server] Firebase init warning:', err.message);
 }
 
 // Determine Stripe API Key: Prioritize Restricted Key (rk_...) per docs.stripe.com/keys#access-policies
@@ -185,8 +196,11 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   }
 
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-user-email, x-user-role, x-user-id');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
 
   if (req.method === 'OPTIONS') {
     res.sendStatus(204);
@@ -219,6 +233,99 @@ app.get('/api/domain-config', (_req: Request, res: Response) => {
   });
 });
 
+// -------------------------------------------------------------
+// AUTHENTICATION, VERIFIED FIREBASE ID TOKEN & RATE LIMITING
+// -------------------------------------------------------------
+async function attachVerifiedFirebaseUser(
+  req: AuthenticatedRegionRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    next();
+    return;
+  }
+
+  const idToken = authHeader.slice('Bearer '.length).trim();
+  if (!idToken || !adminAuth) {
+    res.status(401).json({
+      success: false,
+      error: 'Jeton d’authentification invalide ou vérificateur indisponible.',
+    });
+    return;
+  }
+
+  try {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    req.authUser = {
+      uid: decoded.uid,
+      email: (decoded.email || '').toLowerCase().trim(),
+      emailVerified: Boolean(decoded.email_verified),
+    };
+    next();
+  } catch (err: any) {
+    res.status(401).json({
+      success: false,
+      error: 'Session expirée ou jeton Firebase invalide. Veuillez vous reconnecter.',
+    });
+  }
+}
+
+function requireFirebaseAuth(
+  req: AuthenticatedRegionRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  if (!req.authUser?.uid) {
+    res.status(401).json({
+      success: false,
+      error: 'Authentification requise. Veuillez vous connecter à votre compte.',
+    });
+    return;
+  }
+  next();
+}
+
+const rateLimitBuckets = new Map<string, number[]>();
+function createRateLimiter(bucketName: string, maxRequests: number, windowMs: number) {
+  return (req: AuthenticatedRegionRequest, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    const clientIp =
+      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+      req.socket.remoteAddress ||
+      'unknown';
+    const actorKey = `${bucketName}:${req.authUser?.uid || clientIp}`;
+    const timestamps = (rateLimitBuckets.get(actorKey) || []).filter((ts) => now - ts < windowMs);
+
+    if (timestamps.length >= maxRequests) {
+      const oldest = timestamps[0] || now;
+      const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        success: false,
+        error: `Trop de requêtes effectuées. Veuillez patienter ${retryAfterSec} secondes avant de réessayer.`,
+      });
+      return;
+    }
+
+    timestamps.push(now);
+    rateLimitBuckets.set(actorKey, timestamps);
+    if (rateLimitBuckets.size > 5000) {
+      for (const [k, vals] of rateLimitBuckets.entries()) {
+        if (vals.every((ts) => now - ts >= windowMs)) rateLimitBuckets.delete(k);
+      }
+    }
+    next();
+  };
+}
+
+const adminRateLimiter = createRateLimiter('admin', 30, 60_000);
+const stripeRateLimiter = createRateLimiter('stripe', 20, 60_000);
+const ocrRateLimiter = createRateLimiter('ocr', 15, 60_000);
+
+app.use('/api', attachVerifiedFirebaseUser);
+
 // Middleware de sécurité : Cloisonnement strict des données inter-régions
 app.use(createRegionIsolationMiddleware(db));
 
@@ -228,31 +335,22 @@ app.use(createRegionIsolationMiddleware(db));
 export const PRIMARY_ADMIN_EMAIL = 'contact.startbill@gmail.com';
 export const CANADA_ADMIN_EMAIL = 'admin.canada@startbill.com';
 
-export function adminRbacMiddleware(req: Request, res: Response, next: NextFunction): void {
-  const userEmail = (
-    (req.headers['x-user-email'] as string) || 
-    (req.body?.userEmail as string) || 
-    (req.query?.userEmail as string) || 
-    ''
-  ).toLowerCase().trim();
-
-  const userRole = (
-    (req.headers['x-user-role'] as string) || 
-    (req.body?.userRole as string) || 
-    (req.query?.userRole as string) || 
-    ''
-  ).toLowerCase().trim();
-
-  const isAuthorized = 
-    userRole === 'admin' || 
-    userEmail === PRIMARY_ADMIN_EMAIL.toLowerCase() ||
-    userEmail === CANADA_ADMIN_EMAIL.toLowerCase();
+export function adminRbacMiddleware(
+  req: AuthenticatedRegionRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  const verifiedEmail = (req.authUser?.email || '').toLowerCase().trim();
+  const isAuthorized =
+    Boolean(req.authUser?.uid) &&
+    (verifiedEmail === PRIMARY_ADMIN_EMAIL.toLowerCase() ||
+      verifiedEmail === CANADA_ADMIN_EMAIL.toLowerCase());
 
   if (!isAuthorized) {
     res.status(403).json({
       success: false,
       statusCode: 403,
-      error: '403 Forbidden: Accès refusé. Cette ressource est strictement réservée au compte administrateur (contact.startbill@gmail.com).',
+      error: '403 Forbidden: Accès refusé. Cette ressource est strictement réservée au compte administrateur authentifié.',
     });
     return;
   }
@@ -260,59 +358,19 @@ export function adminRbacMiddleware(req: Request, res: Response, next: NextFunct
   next();
 }
 
+// Appliquer l'authentification, le RBAC et la limitation de débit sur toutes les routes d'administration
+app.use('/api/admin', adminRateLimiter, requireFirebaseAuth, adminRbacMiddleware);
+app.use('/api/stripe/admin', adminRateLimiter, requireFirebaseAuth, adminRbacMiddleware);
+
 // Route de vérification de session Administrateur (RBAC)
-app.get('/api/admin/verify', adminRbacMiddleware, (req: Request, res: Response) => {
+app.get('/api/admin/verify', (req: AuthenticatedRegionRequest, res: Response) => {
   res.json({
     success: true,
     authorized: true,
-    adminEmail: PRIMARY_ADMIN_EMAIL,
+    adminEmail: req.authUser?.email || PRIMARY_ADMIN_EMAIL,
     message: 'Accès Administrateur validé avec succès (RBAC).'
   });
 });
-
-// Route d'initialisation sécurisée du compte Admin avec mot de passe haché (Bcrypt)
-app.post('/api/admin/seed-account', async (req: Request, res: Response): Promise<void> => {
-  try {
-    const defaultPassword = 'StartBillAdmin2026!';
-    const passwordHash = await bcrypt.hash(defaultPassword, 10);
-    const adminDocId = 'admin_primary_contact_startbill';
-
-    if (db) {
-      await setDoc(doc(db, 'users', adminDocId), {
-        uid: adminDocId,
-        email: PRIMARY_ADMIN_EMAIL,
-        fullName: 'Administrateur Principal StartBill',
-        role: 'admin',
-        plan: 'enterprise',
-        region: 'canada',
-        isSuperAdmin: true,
-        passwordHash,
-        updatedAt: new Date().toISOString(),
-      }, { merge: true });
-
-      await setDoc(doc(db, 'system_admins', PRIMARY_ADMIN_EMAIL), {
-        email: PRIMARY_ADMIN_EMAIL,
-        role: 'admin',
-        passwordHash,
-        isSuperAdmin: true,
-        updatedAt: new Date().toISOString(),
-      }, { merge: true });
-    }
-
-    res.json({
-      success: true,
-      message: 'Compte Administrateur (contact.startbill@gmail.com) provisionné avec mot de passe haché (Bcrypt).',
-      adminEmail: PRIMARY_ADMIN_EMAIL,
-      role: 'admin'
-    });
-  } catch (seedErr: any) {
-    res.status(500).json({ success: false, error: seedErr.message });
-  }
-});
-
-// Appliquer le middleware de restriction RBAC sur toutes les routes d'administration
-app.use('/api/admin', adminRbacMiddleware);
-app.use('/api/stripe/admin', adminRbacMiddleware);
 
 // -------------------------------------------------------------
 // 2. STRIPE CONFIG STATUS
@@ -338,9 +396,18 @@ app.get('/api/stripe/config', (_req: Request, res: Response) => {
 // 2.1 VERIFY STRIPE ACCESS POLICIES & DIAGNOSTIC AUDIT
 // Conforme à https://docs.stripe.com/keys#access-policies
 // -------------------------------------------------------------
-app.post('/api/stripe/verify-access-policies', async (req: Request, res: Response): Promise<void> => {
+app.post('/api/stripe/verify-access-policies', adminRateLimiter, requireFirebaseAuth, adminRbacMiddleware, async (req: Request, res: Response): Promise<void> => {
   try {
-    const candidateKey = req.body?.candidateKey?.trim();
+    const rawCandidateKey = req.body?.candidateKey;
+    if (rawCandidateKey !== undefined && (typeof rawCandidateKey !== 'string' || rawCandidateKey.length > 256)) {
+      res.status(400).json({ success: false, error: 'Format de clé candidate invalide.' });
+      return;
+    }
+    const candidateKey = typeof rawCandidateKey === 'string' ? rawCandidateKey.trim() : '';
+    if (candidateKey && !/^(rk|sk)_(live|test)_[A-Za-z0-9_]+$/.test(candidateKey)) {
+      res.status(400).json({ success: false, error: 'La clé Stripe doit commencer par rk_ ou sk_.' });
+      return;
+    }
     const keyToTest = candidateKey || stripeApiKey;
 
     if (!keyToTest) {
@@ -526,17 +593,44 @@ app.post('/api/stripe/verify-access-policies', async (req: Request, res: Respons
 // -------------------------------------------------------------
 app.post('/api/stripe/admin/update-keys', async (req: Request, res: Response): Promise<void> => {
   try {
-    const { restrictedKey, publishableKey, webhookSecret } = req.body;
+    const { restrictedKey, publishableKey, webhookSecret } = req.body || {};
 
     if (restrictedKey !== undefined) {
-      stripeApiKey = restrictedKey.trim();
+      if (typeof restrictedKey !== 'string' || restrictedKey.length > 256) {
+        res.status(400).json({ success: false, message: 'Format de clé restreinte invalide.' });
+        return;
+      }
+      const cleaned = restrictedKey.trim();
+      if (cleaned && !/^(rk|sk)_(live|test)_[A-Za-z0-9_]+$/.test(cleaned)) {
+        res.status(400).json({ success: false, message: 'Clé Stripe invalide (doit commencer par rk_ ou sk_).' });
+        return;
+      }
+      stripeApiKey = cleaned;
       initStripeClient(stripeApiKey);
     }
     if (publishableKey !== undefined) {
-      stripePublishableKey = publishableKey.trim();
+      if (typeof publishableKey !== 'string' || publishableKey.length > 256) {
+        res.status(400).json({ success: false, message: 'Format de clé publique invalide.' });
+        return;
+      }
+      const cleanedPub = publishableKey.trim();
+      if (cleanedPub && !/^pk_(live|test)_[A-Za-z0-9_]+$/.test(cleanedPub)) {
+        res.status(400).json({ success: false, message: 'Clé publique Stripe invalide (doit commencer par pk_).' });
+        return;
+      }
+      stripePublishableKey = cleanedPub;
     }
     if (webhookSecret !== undefined) {
-      stripeWebhookSecret = webhookSecret.trim();
+      if (typeof webhookSecret !== 'string' || webhookSecret.length > 256) {
+        res.status(400).json({ success: false, message: 'Format de secret webhook invalide.' });
+        return;
+      }
+      const cleanedWh = webhookSecret.trim();
+      if (cleanedWh && !/^whsec_[A-Za-z0-9_]+$/.test(cleanedWh)) {
+        res.status(400).json({ success: false, message: 'Secret webhook invalide (doit commencer par whsec_).' });
+        return;
+      }
+      stripeWebhookSecret = cleanedWh;
     }
 
     // Persist to Firestore system_config/stripe if DB connected
@@ -576,12 +670,44 @@ app.post('/api/stripe/admin/update-keys', async (req: Request, res: Response): P
   }
 });
 
+function isAllowedAppOrigin(candidate?: string): string | null {
+  if (!candidate || typeof candidate !== 'string') return null;
+  try {
+    const parsed = new URL(candidate.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const exactAllowed = [
+      'https://startbill.ca',
+      'https://www.startbill.ca',
+      'http://localhost:3000',
+      'http://localhost:5173',
+    ];
+    if (process.env.APP_URL) {
+      try {
+        exactAllowed.push(new URL(process.env.APP_URL).origin);
+      } catch {}
+    }
+    if (
+      exactAllowed.includes(parsed.origin) ||
+      parsed.hostname.endsWith('.startbill.ca') ||
+      parsed.hostname.endsWith('.run.app')
+    ) {
+      return parsed.origin;
+    }
+  } catch {}
+  return null;
+}
+
 function getAppOrigin(req: Request, customReturnUrl?: string): string {
-  if (customReturnUrl) return customReturnUrl;
-  if (req.headers.origin) return req.headers.origin;
-  if (process.env.APP_URL) return process.env.APP_URL;
+  const safeCustom = isAllowedAppOrigin(customReturnUrl);
+  if (safeCustom) return safeCustom;
+  const safeHeaderOrigin = isAllowedAppOrigin(req.headers.origin);
+  if (safeHeaderOrigin) return safeHeaderOrigin;
+  if (process.env.APP_URL) {
+    const safeEnvOrigin = isAllowedAppOrigin(process.env.APP_URL);
+    if (safeEnvOrigin) return safeEnvOrigin;
+  }
   const host = req.headers.host;
-  if (host && host.includes('startbill.ca')) {
+  if (host && /^[a-zA-Z0-9.-]+\.startbill\.ca(?::\d+)?$/.test(host)) {
     return `https://${host}`;
   }
   return process.env.NODE_ENV === 'production' ? 'https://startbill.ca' : `http://localhost:${PORT}`;
@@ -590,10 +716,20 @@ function getAppOrigin(req: Request, customReturnUrl?: string): string {
 // -------------------------------------------------------------
 // 3. CREATE CHECKOUT SESSION (Subscription Plans)
 // -------------------------------------------------------------
-app.post('/api/stripe/create-checkout-session', async (req: Request, res: Response): Promise<void> => {
+app.post('/api/stripe/create-checkout-session', stripeRateLimiter, requireFirebaseAuth, async (req: AuthenticatedRegionRequest, res: Response): Promise<void> => {
   try {
-    const { planId, interval = 'monthly', userEmail, userId, region: rawRegion = 'canada' } = req.body;
-    const region = resolveActiveRegion(rawRegion);
+    const { planId, interval = 'monthly', region: rawRegion = 'canada' } = req.body || {};
+    if (planId !== 'start' && planId !== 'pro') {
+      res.status(400).json({ error: 'Forfait invalide (start ou pro requis).' });
+      return;
+    }
+    if (interval !== 'monthly' && interval !== 'yearly') {
+      res.status(400).json({ error: 'Cycle de facturation invalide (monthly ou yearly requis).' });
+      return;
+    }
+    const verifiedUserId = req.authUser!.uid;
+    const verifiedUserEmail = req.authUser!.email || undefined;
+    const region = req.userRegion || resolveActiveRegion(typeof rawRegion === 'string' ? rawRegion : 'canada');
 
     if (!stripe) {
       res.status(400).json({
@@ -620,10 +756,10 @@ app.post('/api/stripe/create-checkout-session', async (req: Request, res: Respon
     // Requires Access Policy: Checkout Sessions (Write), Customers (Write)
     const sessionParams: any = {
       mode: 'subscription',
-      customer_email: userEmail || undefined,
-      client_reference_id: userId || undefined,
+      customer_email: verifiedUserEmail || undefined,
+      client_reference_id: verifiedUserId,
       metadata: {
-        userId: userId || '',
+        userId: verifiedUserId,
         planId: planId || 'start',
         interval,
         region,
@@ -668,17 +804,22 @@ app.post('/api/stripe/create-checkout-session', async (req: Request, res: Respon
 // -------------------------------------------------------------
 // 4. CREATE CUSTOMER BILLING PORTAL SESSION
 // -------------------------------------------------------------
-app.post('/api/stripe/create-portal-session', async (req: Request, res: Response): Promise<void> => {
+app.post('/api/stripe/create-portal-session', stripeRateLimiter, requireFirebaseAuth, async (req: Request, res: Response): Promise<void> => {
   try {
-    const { customerId, returnUrl } = req.body;
+    const { customerId, returnUrl } = req.body || {};
 
     if (!stripe) {
       res.status(400).json({ error: 'Stripe is not configured' });
       return;
     }
 
-    if (!customerId) {
-      res.status(400).json({ error: 'customerId is required' });
+    if (typeof customerId !== 'string' || !/^cus_[a-zA-Z0-9_]{1,120}$/.test(customerId.trim())) {
+      res.status(400).json({ error: 'Identifiant client Stripe invalide.' });
+      return;
+    }
+
+    if (returnUrl !== undefined && !isAllowedAppOrigin(returnUrl)) {
+      res.status(400).json({ error: 'URL de retour non autorisée.' });
       return;
     }
 
@@ -686,7 +827,7 @@ app.post('/api/stripe/create-portal-session', async (req: Request, res: Response
 
     // Requires Access Policy: Customer Portal (Write)
     const portalSession = await stripe.billingPortal.sessions.create({
-      customer: customerId,
+      customer: customerId.trim(),
       return_url: `${origin}/?screen=settings`,
     });
 
@@ -700,9 +841,9 @@ app.post('/api/stripe/create-portal-session', async (req: Request, res: Response
 // -------------------------------------------------------------
 // 5. CREATE ONE-TIME INVOICE PAYMENT LINK
 // -------------------------------------------------------------
-app.post('/api/stripe/create-invoice-payment', async (req: Request, res: Response): Promise<void> => {
+app.post('/api/stripe/create-invoice-payment', stripeRateLimiter, requireFirebaseAuth, async (req: AuthenticatedRegionRequest, res: Response): Promise<void> => {
   try {
-    const { invoiceId, clientName, clientEmail, totalAmount, currency = 'cad' } = req.body;
+    const { invoiceId, clientName, clientEmail, totalAmount, currency = 'cad' } = req.body || {};
 
     if (!stripe) {
       res.status(400).json({
@@ -712,32 +853,81 @@ app.post('/api/stripe/create-invoice-payment', async (req: Request, res: Respons
       return;
     }
 
+    if (typeof invoiceId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(invoiceId.trim())) {
+      res.status(400).json({ error: 'Numéro de facture invalide.' });
+      return;
+    }
+    if (typeof clientName !== 'string' || !clientName.trim() || clientName.length > 200) {
+      res.status(400).json({ error: 'Nom du client invalide.' });
+      return;
+    }
+    if (clientEmail !== undefined && clientEmail !== '' && (typeof clientEmail !== 'string' || clientEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail.trim()))) {
+      res.status(400).json({ error: 'Courriel du client invalide.' });
+      return;
+    }
+
+    const normalizedCurrency = typeof currency === 'string' ? currency.trim().toLowerCase() : 'cad';
+    const allowedCurrencies = ['cad', 'usd', 'xof', 'htg'];
+    if (!allowedCurrencies.includes(normalizedCurrency)) {
+      res.status(400).json({ error: 'Devise non supportée.' });
+      return;
+    }
+
+    const numericAmount = Number(totalAmount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0 || numericAmount > 1_000_000) {
+      res.status(400).json({ error: 'Montant de paiement invalide.' });
+      return;
+    }
+
+    const safeInvoiceId = invoiceId.trim();
+    const safeClientName = clientName.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, 200);
+
+    // Ownership & anti-tampering verification when invoice exists in Firestore
+    if (db) {
+      try {
+        const invSnap = await getDoc(doc(db, 'invoices', safeInvoiceId));
+        if (invSnap.exists()) {
+          const invData = invSnap.data();
+          if (invData.userId && invData.userId !== req.authUser!.uid) {
+            res.status(403).json({ error: 'Accès refusé à cette facture.' });
+            return;
+          }
+          const maxAllowed = Number(invData.remainingBalance ?? invData.total ?? numericAmount);
+          if (Number.isFinite(maxAllowed) && numericAmount > maxAllowed + 0.05) {
+            res.status(400).json({ error: 'Le montant demandé dépasse le solde dû de la facture.' });
+            return;
+          }
+        }
+      } catch {}
+    }
+
     const origin = getAppOrigin(req);
-    const amountInCents = Math.round(Number(totalAmount) * 100);
+    const amountInCents = Math.round(numericAmount * 100);
 
     // Requires Access Policy: Checkout Sessions (Write)
     const invoiceSessionParams: any = {
       mode: 'payment',
-      customer_email: clientEmail || undefined,
+      customer_email: typeof clientEmail === 'string' && clientEmail.trim() ? clientEmail.trim() : undefined,
       metadata: {
-        invoiceId,
-        clientName,
+        invoiceId: safeInvoiceId,
+        clientName: safeClientName,
+        userId: req.authUser!.uid,
       },
       line_items: [
         {
           price_data: {
-            currency: currency.toLowerCase(),
+            currency: normalizedCurrency,
             product_data: {
-              name: `Règlement Facture ${invoiceId}`,
-              description: `Facture émise pour ${clientName}`,
+              name: `Règlement Facture ${safeInvoiceId}`,
+              description: `Facture émise pour ${safeClientName}`,
             },
             unit_amount: amountInCents,
           },
           quantity: 1,
         },
       ],
-      success_url: `${origin}/?invoice_paid=true&invoiceId=${encodeURIComponent(invoiceId)}`,
-      cancel_url: `${origin}/?invoice_canceled=true&invoiceId=${encodeURIComponent(invoiceId)}`,
+      success_url: `${origin}/?invoice_paid=true&invoiceId=${encodeURIComponent(safeInvoiceId)}`,
+      cancel_url: `${origin}/?invoice_canceled=true&invoiceId=${encodeURIComponent(safeInvoiceId)}`,
     };
 
     const session = await stripe.checkout.sessions.create(invoiceSessionParams);
@@ -752,20 +942,22 @@ app.post('/api/stripe/create-invoice-payment', async (req: Request, res: Respons
 // -------------------------------------------------------------
 // 5B. EXPENSE RECEIPT OCR (Server-side Gemini API)
 // -------------------------------------------------------------
-const geminiApiKey = (process.env.GEMINI_API_KEY || '').trim();
-const geminiAi = geminiApiKey
-  ? new GoogleGenAI({
-      apiKey: geminiApiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
       },
-    })
-  : null;
+    },
+  });
+}
 
-app.post('/api/ocr/expense', async (req: Request, res: Response): Promise<void> => {
+app.post('/api/ocr/expense', ocrRateLimiter, requireFirebaseAuth, async (req: Request, res: Response): Promise<void> => {
   try {
+    const geminiAi = getGeminiClient();
     if (!geminiAi) {
       res.status(503).json({
         error: 'Service OCR indisponible : clé GEMINI_API_KEY non configurée sur le serveur.',
@@ -773,11 +965,12 @@ app.post('/api/ocr/expense', async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    const { imageData, mimeType: providedMimeType, region = 'canada' } = req.body || {};
+    const { imageData, mimeType: providedMimeType, region: rawRegion = 'canada' } = req.body || {};
     if (!imageData || typeof imageData !== 'string') {
       res.status(400).json({ error: 'Aucune image ou document de reçu fourni.' });
       return;
     }
+    const region = resolveActiveRegion(typeof rawRegion === 'string' ? rawRegion : 'canada');
 
     let mimeType = typeof providedMimeType === 'string' && providedMimeType ? providedMimeType : 'image/jpeg';
     let base64Payload = imageData.trim();
@@ -786,6 +979,14 @@ app.post('/api/ocr/expense', async (req: Request, res: Response): Promise<void> 
     if (dataUrlMatch) {
       mimeType = dataUrlMatch[1];
       base64Payload = dataUrlMatch[2];
+    }
+
+    mimeType = mimeType.split(';')[0].trim().toLowerCase();
+    base64Payload = base64Payload.replace(/\s+/g, '');
+
+    if (!base64Payload || base64Payload.length > 15_000_000 || !/^[A-Za-z0-9+/=]+$/.test(base64Payload)) {
+      res.status(400).json({ error: 'Document de reçu invalide ou trop volumineux.' });
+      return;
     }
 
     const allowedMimeTypes = [
@@ -797,12 +998,12 @@ app.post('/api/ocr/expense', async (req: Request, res: Response): Promise<void> 
       'image/heif',
       'application/pdf',
     ];
-    if (!allowedMimeTypes.includes(mimeType.toLowerCase())) {
+    if (!allowedMimeTypes.includes(mimeType)) {
       res.status(400).json({ error: `Format non supporté pour l'OCR : ${mimeType}` });
       return;
     }
 
-    const response = await geminiAi.models.generateContent({
+    const ocrPromise = geminiAi.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: {
         parts: [
@@ -825,8 +1026,9 @@ app.post('/api/ocr/expense', async (req: Request, res: Response): Promise<void> 
         ],
       },
       config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         systemInstruction:
-          'Tu es un assistant comptable expert en lecture OCR de reçus et factures commerciales. Retourne uniquement des données exactes lues sur le document, sans inventer de montants.',
+          'Tu es un assistant comptable expert en lecture OCR rapide de reçus et factures commerciales. Retourne uniquement le JSON structuré avec les données exactes lues sur le document, sans inventer de montants.',
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -845,28 +1047,59 @@ app.post('/api/ocr/expense', async (req: Request, res: Response): Promise<void> 
       },
     });
 
-    const rawText = (response.text || '{}').trim();
-    const parsed = JSON.parse(rawText);
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      setTimeout(() => {
+        const timeoutErr: any = new Error("Délai d'analyse dépassé (25s). Essayez avec une image plus nette ou plus légère.");
+        timeoutErr.status = 504;
+        reject(timeoutErr);
+      }, 25_000);
+    });
+
+    const response = await Promise.race([ocrPromise, timeoutPromise]);
+
+    const cleanedText = (response.text || '{}')
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+
+    let parsed: Record<string, any> = {};
+    try {
+      parsed = JSON.parse(cleanedText || '{}');
+    } catch {
+      parsed = {};
+    }
+
+    const tps = Number.isFinite(Number(parsed.tps)) ? Math.max(0, Number(parsed.tps)) : 0;
+    const tvq = Number.isFinite(Number(parsed.tvq)) ? Math.max(0, Number(parsed.tvq)) : 0;
+    const total = Number.isFinite(Number(parsed.total)) ? Math.max(0, Number(parsed.total)) : 0;
+    const rawHt = Number.isFinite(Number(parsed.amountHt)) ? Math.max(0, Number(parsed.amountHt)) : 0;
+    const amountHt = rawHt > 0 ? rawHt : (total > 0 ? Math.max(0, Number((total - tps - tvq).toFixed(2))) : 0);
 
     res.json({
       success: true,
       data: {
         provider: typeof parsed.provider === 'string' ? parsed.provider.trim() : '',
         date: typeof parsed.date === 'string' ? parsed.date.trim() : '',
-        category: typeof parsed.category === 'string' ? parsed.category.trim() : 'Autre',
-        amountHt: Number.isFinite(Number(parsed.amountHt)) ? Math.max(0, Number(parsed.amountHt)) : 0,
-        tps: Number.isFinite(Number(parsed.tps)) ? Math.max(0, Number(parsed.tps)) : 0,
-        tvq: Number.isFinite(Number(parsed.tvq)) ? Math.max(0, Number(parsed.tvq)) : 0,
-        total: Number.isFinite(Number(parsed.total)) ? Math.max(0, Number(parsed.total)) : 0,
-        paymentMethod: typeof parsed.paymentMethod === 'string' ? parsed.paymentMethod.trim() : 'Carte bancaire',
+        category: typeof parsed.category === 'string' && parsed.category.trim() ? parsed.category.trim() : 'Autre',
+        amountHt,
+        tps,
+        tvq,
+        total: total > 0 ? total : Number((amountHt + tps + tvq).toFixed(2)),
+        paymentMethod: typeof parsed.paymentMethod === 'string' && parsed.paymentMethod.trim() ? parsed.paymentMethod.trim() : 'Carte bancaire',
         notes: typeof parsed.notes === 'string' ? parsed.notes.trim() : '',
       },
     });
   } catch (err: any) {
     console.error('[Expense OCR] Error:', err);
-    res.status(err?.status || 500).json({
-      error: err?.message || "Erreur lors de l'analyse OCR du reçu.",
-    });
+    const status = Number(err?.status) || 500;
+    let message = err?.message || "Erreur lors de l'analyse OCR du reçu.";
+    if (status === 400 || status === 403) {
+      message = "Clé GEMINI_API_KEY invalide ou non autorisée. Vérifiez la configuration dans Settings > Secrets.";
+    } else if (status === 429) {
+      message = "Limite de requêtes OCR atteinte momentanément. Réessayez dans quelques secondes.";
+    }
+    res.status(status).json({ error: message });
   }
 });
 

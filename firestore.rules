@@ -1,24 +1,33 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
     // Global Safety Net: default deny
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Helper functions
+    // Core Helpers
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    function isSignedIn() {
-      return isAuthenticated();
-    }
-
     function isSuperAdmin() {
-      return isAuthenticated() && 
-        request.auth.token.email != null && 
+      return isAuthenticated() &&
+        request.auth.token.email != null &&
+        request.auth.token.email_verified == true &&
         (
           request.auth.token.email.lower() == 'contact.startbill@gmail.com' ||
           request.auth.token.email.lower() == 'admin.canada@startbill.com'
@@ -26,34 +35,34 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isAuthenticated() && 
+      return isAuthenticated() &&
         (
           isSuperAdmin() ||
-          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
         );
     }
 
     function isOwner(businessRef) {
-      return isAuthenticated() && 
-             businessRef != null &&
-             exists(/databases/$(database)/documents/businesses/$(businessRef)) &&
-             get(/databases/$(database)/documents/businesses/$(businessRef)).data.ownerRef == request.auth.uid;
+      return isAuthenticated() &&
+        businessRef != null &&
+        businessRef is string &&
+        isValidId(businessRef) &&
+        exists(/databases/$(database)/documents/businesses/$(businessRef)) &&
+        get(/databases/$(database)/documents/businesses/$(businessRef)).data.ownerRef == request.auth.uid;
     }
 
     function isUserSelf(userId) {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    // RÈGLE D'OR : CLOISONNEMENT STRICT DES DONNÉES PAR RÉGION
-    // Récupère la région d'inscription immuable de l'utilisateur connecté
+    // Strict Regional Isolation
     function userRegisteredRegion() {
       return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
              'region' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data ?
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.region : null;
     }
 
-    // Valide que la ressource ciblée correspond à la région de l'utilisateur
     function matchesUserRegion(docRegion) {
       return isAuthenticated() && (
         docRegion == null ||
@@ -62,197 +71,516 @@ service cloud.firestore {
       );
     }
 
-    // User collection:
-    // - Inscription et profil utilisateur
-    // - Mise à jour : conservation de la région assignée
-    match /users/{userId} {
-      allow read: if isAdmin() || isUserSelf(userId);
-      allow create: if isUserSelf(userId);
-      allow update: if isAdmin() || (
-        isUserSelf(userId) && 
-        (!('region' in request.resource.data) || !('region' in resource.data) || request.resource.data.region == resource.data.region)
-      );
-      allow delete: if isAdmin() || isUserSelf(userId);
+    // Step 2: Schema, Type, Size & Non-Negative Financial Validation Helpers
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
     }
 
-    // Businesses collection: STRICT DATA ISOLATION
+    function isOptNonNegNum(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= 0 && data[key] <= 1000000000);
+    }
+
+    function isOptNum(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= -1000000000 && data[key] <= 1000000000);
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || data[key] == null || data[key] is bool;
+    }
+
+    function isOptList(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is list && data[key].size() <= maxLen);
+    }
+
+    function isOptCurrency(data) {
+      return !('currency' in data) || data.currency == null || data.currency in ['CAD', 'FCFA', 'XOF', 'HTG', 'USD'];
+    }
+
+    function isOptRegion(data) {
+      return !('region' in data) || data.region == null || data.region in ['canada', 'afrique', 'haiti'];
+    }
+
+    function isValidUser(data) {
+      return isOptStr(data, 'uid', 128) &&
+        isOptStr(data, 'email', 254) &&
+        isOptStr(data, 'role', 32) &&
+        isOptStr(data, 'plan', 32) &&
+        isOptStr(data, 'fullName', 200) &&
+        isOptStr(data, 'firstName', 100) &&
+        isOptStr(data, 'lastName', 100) &&
+        isOptStr(data, 'companyName', 200) &&
+        isOptStr(data, 'phone', 40) &&
+        isOptStr(data, 'address', 300) &&
+        isOptStr(data, 'city', 120) &&
+        isOptStr(data, 'legalStatus', 100) &&
+        isOptStr(data, 'industry', 120) &&
+        isOptStr(data, 'logoUrl', 900000) &&
+        isOptStr(data, 'taxId1', 80) &&
+        isOptStr(data, 'taxId2', 80) &&
+        isOptStr(data, 'defaultPaymentMethod', 80) &&
+        isOptStr(data, 'paymentTerms', 100) &&
+        isOptStr(data, 'activeCompanyId', 128) &&
+        isOptStr(data, 'currencySymbol', 16) &&
+        isOptCurrency(data) &&
+        isOptRegion(data) &&
+        isOptBool(data, 'regionLocked') &&
+        isOptBool(data, 'hasCompletedCompanySetup') &&
+        isOptList(data, 'companies', 20) &&
+        isOptList(data, 'dismissedNotificationIds', 500) &&
+        isOptList(data, 'readNotificationIds', 500);
+    }
+
+    function isValidBusiness(data) {
+      return 'ownerRef' in data &&
+        data.ownerRef is string &&
+        isValidId(data.ownerRef) &&
+        'businessName' in data &&
+        data.businessName is string &&
+        data.businessName.size() > 0 &&
+        data.businessName.size() <= 200 &&
+        isOptStr(data, 'countryCode', 10) &&
+        isOptStr(data, 'website', 500) &&
+        isOptRegion(data) &&
+        isOptCurrency(data) &&
+        (!('accountingMethod' in data) || data.accountingMethod == null || data.accountingMethod in ['cash', 'accrual']) &&
+        isOptNum(data, 'availableCash') &&
+        isOptNonNegNum(data, 'currentAssets') &&
+        isOptNonNegNum(data, 'currentLiabilities') &&
+        isOptNonNegNum(data, 'totalOutstandingDebt');
+    }
+
+    function isValidInvoice(data) {
+      return 'clientName' in data &&
+        data.clientName is string &&
+        data.clientName.size() > 0 &&
+        data.clientName.size() <= 200 &&
+        'total' in data &&
+        data.total is number &&
+        data.total >= 0 &&
+        data.total <= 1000000000 &&
+        isOptStr(data, 'id', 128) &&
+        isOptStr(data, 'date', 64) &&
+        isOptStr(data, 'dueDate', 64) &&
+        isOptStr(data, 'paymentDate', 64) &&
+        isOptStr(data, 'status', 64) &&
+        isOptStr(data, 'paymentStatus', 32) &&
+        isOptStr(data, 'paymentMethod', 80) &&
+        isOptStr(data, 'province', 80) &&
+        isOptStr(data, 'description', 2000) &&
+        isOptStr(data, 'taxName', 80) &&
+        isOptStr(data, 'userId', 128) &&
+        isOptStr(data, 'userEmail', 254) &&
+        isOptStr(data, 'companyId', 128) &&
+        isOptStr(data, 'companyName', 200) &&
+        isOptStr(data, 'stripePaymentUrl', 1000) &&
+        isOptCurrency(data) &&
+        isOptRegion(data) &&
+        isOptList(data, 'items', 100) &&
+        isOptNonNegNum(data, 'subtotal') &&
+        isOptNonNegNum(data, 'tps') &&
+        isOptNonNegNum(data, 'tvq') &&
+        isOptNonNegNum(data, 'taxAmount') &&
+        isOptNonNegNum(data, 'amountPaid') &&
+        isOptNonNegNum(data, 'remainingBalance');
+    }
+
+    function isValidExpense(data) {
+      return ((('total' in data && data.total is number && data.total >= 0 && data.total <= 1000000000) ||
+              ('amount' in data && data.amount is number && data.amount >= 0 && data.amount <= 1000000000))) &&
+        isOptStr(data, 'id', 128) &&
+        isOptStr(data, 'category', 120) &&
+        isOptStr(data, 'provider', 200) &&
+        isOptStr(data, 'date', 64) &&
+        isOptStr(data, 'expenseDate', 64) &&
+        isOptStr(data, 'province', 80) &&
+        isOptStr(data, 'paymentMethod', 80) &&
+        isOptStr(data, 'paymentStatus', 32) &&
+        isOptStr(data, 'notes', 2000) &&
+        isOptStr(data, 'receiptUrl', 900000) &&
+        isOptStr(data, 'taxName', 80) &&
+        isOptStr(data, 'businessRef', 128) &&
+        isOptStr(data, 'categoryRef', 128) &&
+        isOptStr(data, 'supplierRef', 128) &&
+        isOptStr(data, 'userId', 128) &&
+        isOptStr(data, 'ownerRef', 128) &&
+        isOptStr(data, 'companyId', 128) &&
+        isOptStr(data, 'companyName', 200) &&
+        isOptCurrency(data) &&
+        isOptRegion(data) &&
+        isOptBool(data, 'isEligible') &&
+        isOptNonNegNum(data, 'amountHt') &&
+        isOptNonNegNum(data, 'tps') &&
+        isOptNonNegNum(data, 'tvq') &&
+        isOptNonNegNum(data, 'total') &&
+        isOptNonNegNum(data, 'amount') &&
+        isOptNonNegNum(data, 'taxAmount') &&
+        isOptNonNegNum(data, 'eligibleAmount') &&
+        isOptNonNegNum(data, 'taxDeductiblePercentage');
+    }
+
+    function isValidClient(data) {
+      return 'name' in data &&
+        data.name is string &&
+        data.name.size() > 0 &&
+        data.name.size() <= 200 &&
+        isOptStr(data, 'id', 128) &&
+        isOptStr(data, 'email', 254) &&
+        isOptStr(data, 'phone', 40) &&
+        isOptStr(data, 'address', 300) &&
+        isOptStr(data, 'province', 80) &&
+        isOptStr(data, 'company', 200) &&
+        isOptStr(data, 'status', 64) &&
+        isOptStr(data, 'notes', 2000) &&
+        isOptStr(data, 'type', 64) &&
+        isOptStr(data, 'clientSince', 64) &&
+        isOptStr(data, 'lastPaymentDate', 64) &&
+        isOptStr(data, 'lastInvoiceDate', 64) &&
+        isOptStr(data, 'businessRef', 128) &&
+        isOptStr(data, 'userId', 128) &&
+        isOptStr(data, 'ownerRef', 128) &&
+        isOptStr(data, 'companyId', 128) &&
+        isOptStr(data, 'companyName', 200) &&
+        isOptRegion(data) &&
+        isOptNonNegNum(data, 'amountDue') &&
+        isOptNonNegNum(data, 'totalInvoiced') &&
+        isOptNonNegNum(data, 'paymentsReceived') &&
+        isOptNonNegNum(data, 'totalBilled') &&
+        isOptNonNegNum(data, 'totalPaid');
+    }
+
+    function isValidPayment(data) {
+      return 'amount' in data &&
+        data.amount is number &&
+        data.amount > 0 &&
+        data.amount <= 1000000000 &&
+        isOptStr(data, 'id', 128) &&
+        isOptStr(data, 'businessRef', 128) &&
+        isOptStr(data, 'invoiceRef', 128) &&
+        isOptStr(data, 'clientRef', 128) &&
+        isOptStr(data, 'userId', 128) &&
+        isOptStr(data, 'ownerRef', 128) &&
+        isOptStr(data, 'userEmail', 254) &&
+        isOptStr(data, 'paymentMethod', 80) &&
+        isOptStr(data, 'paymentDate', 64) &&
+        isOptStr(data, 'status', 64) &&
+        isOptStr(data, 'transactionRef', 200) &&
+        isOptStr(data, 'notes', 1000) &&
+        isOptBool(data, 'isPartial') &&
+        isOptCurrency(data) &&
+        isOptRegion(data);
+    }
+
+    // Users collection: strict anti-privilege-escalation & PII isolation
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || isUserSelf(userId));
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isValidUser(incoming()) && (
+        isAdmin() || (
+          isUserSelf(userId) &&
+          (!('role' in incoming()) || incoming().role == 'user') &&
+          (!('isSuperAdmin' in incoming()) || incoming().isSuperAdmin == false) &&
+          (!('uid' in incoming()) || incoming().uid == request.auth.uid) &&
+          (!('plan' in incoming()) || incoming().plan in ['free', 'start', 'pro'])
+        )
+      );
+      allow update: if isValidId(userId) && isValidUser(incoming()) && (
+        isAdmin() || (
+          isUserSelf(userId) &&
+          (!('role' in incoming()) || (('role' in existing()) && incoming().role == existing().role)) &&
+          (!('isSuperAdmin' in incoming()) || (('isSuperAdmin' in existing()) && incoming().isSuperAdmin == existing().isSuperAdmin)) &&
+          (!('uid' in incoming()) || !('uid' in existing()) || incoming().uid == existing().uid) &&
+          (!('region' in incoming()) || !('region' in existing()) || incoming().region == existing().region) &&
+          (!('plan' in incoming()) || incoming().plan in ['free', 'start', 'pro'])
+        )
+      );
+      allow delete: if isValidId(userId) && (isAdmin() || isUserSelf(userId));
+    }
+
+    // Businesses collection: strict ownership & immutability
     match /businesses/{businessId} {
-      allow read: if isAdmin() || (
-        isAuthenticated() && 
-        resource.data.ownerRef == request.auth.uid
+      allow get: if isValidId(businessId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          existing().ownerRef == request.auth.uid &&
+          matchesUserRegion('region' in existing() ? existing().region : null)
+        )
       );
-      allow create: if isAdmin() || (
-        isAuthenticated() && 
-        request.resource.data.ownerRef == request.auth.uid
+      allow list: if isAdmin() || (isAuthenticated() && existing().ownerRef == request.auth.uid);
+      allow create: if isValidId(businessId) && isValidBusiness(incoming()) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          incoming().ownerRef == request.auth.uid &&
+          matchesUserRegion('region' in incoming() ? incoming().region : null)
+        )
       );
-      allow update: if isAdmin() || (
-        isAuthenticated() && 
-        resource.data.ownerRef == request.auth.uid &&
-        (!('region' in request.resource.data) || !('region' in resource.data) || request.resource.data.region == resource.data.region)
+      allow update: if isValidId(businessId) && isValidBusiness(incoming()) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          existing().ownerRef == request.auth.uid &&
+          incoming().ownerRef == existing().ownerRef &&
+          (!('region' in incoming()) || !('region' in existing()) || incoming().region == existing().region)
+        )
       );
-      allow delete: if isAdmin() || (
-        isAuthenticated() && 
-        resource.data.ownerRef == request.auth.uid
+      allow delete: if isValidId(businessId) && (
+        isAdmin() || (isAuthenticated() && existing().ownerRef == request.auth.uid)
       );
 
-      // Financial snapshots subcollection (for monthly historical health trends)
+      // Financial snapshots subcollection (Master Gate parent check)
       match /financialSnapshots/{snapshotId} {
-        allow read, write: if isAdmin() || (
-          isAuthenticated() && 
-          get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerRef == request.auth.uid
+        allow get: if isValidId(businessId) && isValidId(snapshotId) && (
+          isAdmin() || isOwner(businessId)
+        );
+        allow list: if isValidId(businessId) && (
+          isAdmin() || isOwner(businessId)
+        );
+        allow create, update, delete: if isValidId(businessId) && isValidId(snapshotId) && (
+          isAdmin() || isOwner(businessId)
         );
       }
     }
 
-    // Invoices collection: STRICT DATA ISOLATION & PERMANENT USER DELETION
+    // Invoices collection: strict IDOR, region & ownership immutability
     match /invoices/{invoiceId} {
-      allow read: if isAdmin() || (
-        isAuthenticated() && 
-        (resource.data.userId == request.auth.uid || (resource.data.businessRef != null && isOwner(resource.data.businessRef))) &&
-        matchesUserRegion(resource.data.region)
+      allow get: if isValidId(invoiceId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || ('businessRef' in existing() && isOwner(existing().businessRef))) &&
+          matchesUserRegion('region' in existing() ? existing().region : null)
+        )
       );
-      allow create: if isAdmin() || (
-        isAuthenticated() && 
-        request.resource.data.userId == request.auth.uid &&
-        matchesUserRegion(request.resource.data.region)
+      allow list: if isAdmin() || (isAuthenticated() && existing().userId == request.auth.uid);
+      allow create: if isValidId(invoiceId) && isValidInvoice(incoming()) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          incoming().userId == request.auth.uid &&
+          matchesUserRegion('region' in incoming() ? incoming().region : null)
+        )
       );
-      allow update: if isAdmin() || (
-        isAuthenticated() && 
-        (resource.data.userId == request.auth.uid || (resource.data.businessRef != null && isOwner(resource.data.businessRef))) &&
-        matchesUserRegion(resource.data.region) &&
-        (!('region' in request.resource.data) || !('region' in resource.data) || request.resource.data.region == resource.data.region)
+      allow update: if isValidId(invoiceId) && isValidInvoice(incoming()) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || ('businessRef' in existing() && isOwner(existing().businessRef))) &&
+          (!('userId' in incoming()) || incoming().userId == existing().userId) &&
+          matchesUserRegion('region' in existing() ? existing().region : null) &&
+          (!('region' in incoming()) || !('region' in existing()) || incoming().region == existing().region)
+        )
       );
-      allow delete: if isAdmin() || (
-        isAuthenticated() && 
-        (resource.data.userId == request.auth.uid || resource.data.ownerRef == request.auth.uid || (resource.data.businessRef != null && isOwner(resource.data.businessRef)))
+      allow delete: if isValidId(invoiceId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid) || ('businessRef' in existing() && isOwner(existing().businessRef))) &&
+          matchesUserRegion('region' in existing() ? existing().region : null)
+        )
       );
     }
 
-    // Expenses collection: STRICT DATA ISOLATION & PERMANENT USER DELETION
+    // Expenses collection: strict IDOR, region & ownership immutability
     match /expenses/{expenseId} {
-      allow read: if isAdmin() || (
-        isAuthenticated() && 
-        (resource.data.userId == request.auth.uid || resource.data.ownerRef == request.auth.uid || (resource.data.businessRef != null && isOwner(resource.data.businessRef))) &&
-        matchesUserRegion(resource.data.region)
+      allow get: if isValidId(expenseId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid) || ('businessRef' in existing() && isOwner(existing().businessRef))) &&
+          matchesUserRegion('region' in existing() ? existing().region : null)
+        )
       );
-      allow create: if isAdmin() || (
-        isAuthenticated() && 
-        (request.resource.data.userId == request.auth.uid || request.resource.data.ownerRef == request.auth.uid) &&
-        matchesUserRegion(request.resource.data.region)
+      allow list: if isAdmin() || (isAuthenticated() && (existing().userId == request.auth.uid || existing().ownerRef == request.auth.uid));
+      allow create: if isValidId(expenseId) && isValidExpense(incoming()) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (incoming().userId == request.auth.uid || ('ownerRef' in incoming() && incoming().ownerRef == request.auth.uid)) &&
+          matchesUserRegion('region' in incoming() ? incoming().region : null)
+        )
       );
-      allow update: if isAdmin() || (
-        isAuthenticated() && 
-        (resource.data.userId == request.auth.uid || resource.data.ownerRef == request.auth.uid) &&
-        matchesUserRegion(resource.data.region) &&
-        (!('region' in request.resource.data) || !('region' in resource.data) || request.resource.data.region == resource.data.region)
+      allow update: if isValidId(expenseId) && isValidExpense(incoming()) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid)) &&
+          (!('userId' in incoming()) || !('userId' in existing()) || incoming().userId == existing().userId) &&
+          (!('ownerRef' in incoming()) || !('ownerRef' in existing()) || incoming().ownerRef == existing().ownerRef) &&
+          matchesUserRegion('region' in existing() ? existing().region : null) &&
+          (!('region' in incoming()) || !('region' in existing()) || incoming().region == existing().region)
+        )
       );
-      allow delete: if isAdmin() || (
-        isAuthenticated() && 
-        (resource.data.userId == request.auth.uid || resource.data.ownerRef == request.auth.uid || (resource.data.businessRef != null && isOwner(resource.data.businessRef)))
+      allow delete: if isValidId(expenseId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid) || ('businessRef' in existing() && isOwner(existing().businessRef))) &&
+          matchesUserRegion('region' in existing() ? existing().region : null)
+        )
       );
     }
 
-    // Clients collection: STRICT DATA ISOLATION & PERMANENT USER DELETION
+    // Clients collection: strict IDOR, region & ownership immutability
     match /clients/{clientId} {
-      allow read: if isAdmin() || (
-        isAuthenticated() && 
-        (resource.data.userId == request.auth.uid || resource.data.ownerRef == request.auth.uid || (resource.data.businessRef != null && isOwner(resource.data.businessRef))) &&
-        matchesUserRegion(resource.data.region)
+      allow get: if isValidId(clientId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid) || ('businessRef' in existing() && isOwner(existing().businessRef))) &&
+          matchesUserRegion('region' in existing() ? existing().region : null)
+        )
       );
-      allow create: if isAdmin() || (
-        isAuthenticated() && 
-        (request.resource.data.userId == request.auth.uid || request.resource.data.ownerRef == request.auth.uid) &&
-        matchesUserRegion(request.resource.data.region)
+      allow list: if isAdmin() || (isAuthenticated() && (existing().userId == request.auth.uid || existing().ownerRef == request.auth.uid));
+      allow create: if isValidId(clientId) && isValidClient(incoming()) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (incoming().userId == request.auth.uid || ('ownerRef' in incoming() && incoming().ownerRef == request.auth.uid)) &&
+          matchesUserRegion('region' in incoming() ? incoming().region : null)
+        )
       );
-      allow update: if isAdmin() || (
-        isAuthenticated() && 
-        (resource.data.userId == request.auth.uid || resource.data.ownerRef == request.auth.uid) &&
-        matchesUserRegion(resource.data.region) &&
-        (!('region' in request.resource.data) || !('region' in resource.data) || request.resource.data.region == resource.data.region)
+      allow update: if isValidId(clientId) && isValidClient(incoming()) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid)) &&
+          (!('userId' in incoming()) || !('userId' in existing()) || incoming().userId == existing().userId) &&
+          (!('ownerRef' in incoming()) || !('ownerRef' in existing()) || incoming().ownerRef == existing().ownerRef) &&
+          matchesUserRegion('region' in existing() ? existing().region : null) &&
+          (!('region' in incoming()) || !('region' in existing()) || incoming().region == existing().region)
+        )
       );
-      allow delete: if isAdmin() || (
-        isAuthenticated() && 
-        (resource.data.userId == request.auth.uid || resource.data.ownerRef == request.auth.uid || (resource.data.businessRef != null && isOwner(resource.data.businessRef)))
+      allow delete: if isValidId(clientId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid) || ('businessRef' in existing() && isOwner(existing().businessRef))) &&
+          matchesUserRegion('region' in existing() ? existing().region : null)
+        )
       );
     }
 
-    // Payments collection: STRICT DATA ISOLATION & PERMANENT USER DELETION
+    // Payments collection: strict IDOR, region & ownership immutability
     match /payments/{paymentId} {
-      allow read: if isAdmin() || (
-        isAuthenticated() && 
-        (resource.data.userId == request.auth.uid || resource.data.ownerRef == request.auth.uid) &&
-        matchesUserRegion(resource.data.region)
+      allow get: if isValidId(paymentId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid)) &&
+          matchesUserRegion('region' in existing() ? existing().region : null)
+        )
       );
-      allow create: if isAdmin() || (
-        isAuthenticated() && 
-        (request.resource.data.userId == request.auth.uid || request.resource.data.ownerRef == request.auth.uid) &&
-        matchesUserRegion(request.resource.data.region)
+      allow list: if isAdmin() || (isAuthenticated() && (existing().userId == request.auth.uid || existing().ownerRef == request.auth.uid));
+      allow create: if isValidId(paymentId) && isValidPayment(incoming()) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (incoming().userId == request.auth.uid || ('ownerRef' in incoming() && incoming().ownerRef == request.auth.uid)) &&
+          matchesUserRegion('region' in incoming() ? incoming().region : null)
+        )
       );
-      allow update: if isAdmin() || (
-        isAuthenticated() && 
-        (resource.data.userId == request.auth.uid || resource.data.ownerRef == request.auth.uid) &&
-        matchesUserRegion(resource.data.region) &&
-        (!('region' in request.resource.data) || !('region' in resource.data) || request.resource.data.region == resource.data.region)
+      allow update: if isValidId(paymentId) && isValidPayment(incoming()) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid)) &&
+          (!('userId' in incoming()) || !('userId' in existing()) || incoming().userId == existing().userId) &&
+          matchesUserRegion('region' in existing() ? existing().region : null) &&
+          (!('region' in incoming()) || !('region' in existing()) || incoming().region == existing().region)
+        )
       );
-      allow delete: if isAdmin() || (
-        isAuthenticated() && 
-        (resource.data.userId == request.auth.uid || resource.data.ownerRef == request.auth.uid)
+      allow delete: if isValidId(paymentId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid))
+        )
       );
     }
 
-    // Subscriptions: Users access their own, Admins have global access
+    // Subscriptions: strict ownership (no resource == null hijack)
     match /subscriptions/{subscriptionId} {
-      allow read, write: if isAdmin() || (isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid));
+      allow get: if isValidId(subscriptionId) && (isAdmin() || (isAuthenticated() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isAuthenticated() && existing().userId == request.auth.uid);
+      allow create: if isValidId(subscriptionId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          incoming().userId == request.auth.uid &&
+          (!('plan' in incoming()) || incoming().plan in ['free', 'start', 'pro'])
+        )
+      );
+      allow update: if isValidId(subscriptionId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          existing().userId == request.auth.uid &&
+          incoming().userId == existing().userId &&
+          (!('plan' in incoming()) || incoming().plan in ['free', 'start', 'pro'])
+        )
+      );
+      allow delete: if isValidId(subscriptionId) && isAdmin();
     }
 
     // financial_obligations
     match /financial_obligations/{obligationId} {
-      allow read: if isAuthenticated() && (isAdmin() || (resource.data.userId == request.auth.uid) || (resource.data.ownerRef == request.auth.uid) || isOwner(resource.data.businessRef));
-      allow create: if isAuthenticated() && (isAdmin() || (request.resource.data.userId == request.auth.uid) || (request.resource.data.ownerRef == request.auth.uid) || isOwner(request.resource.data.businessRef));
-      allow update, delete: if isAuthenticated() && (isAdmin() || (resource.data.userId == request.auth.uid) || (resource.data.ownerRef == request.auth.uid) || isOwner(resource.data.businessRef));
+      allow get: if isValidId(obligationId) && isAuthenticated() && (isAdmin() || existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid) || ('businessRef' in existing() && isOwner(existing().businessRef)));
+      allow list: if isAdmin() || (isAuthenticated() && (existing().userId == request.auth.uid || existing().ownerRef == request.auth.uid));
+      allow create: if isValidId(obligationId) && isAuthenticated() && (isAdmin() || incoming().userId == request.auth.uid || ('ownerRef' in incoming() && incoming().ownerRef == request.auth.uid) || ('businessRef' in incoming() && isOwner(incoming().businessRef)));
+      allow update, delete: if isValidId(obligationId) && isAuthenticated() && (isAdmin() || existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid) || ('businessRef' in existing() && isOwner(existing().businessRef)));
     }
 
     // financial_health_snapshots
     match /financial_health_snapshots/{snapshotId} {
-      allow read: if isAuthenticated() && (isAdmin() || (resource.data.userId == request.auth.uid) || (resource.data.ownerRef == request.auth.uid) || isOwner(resource.data.businessRef));
-      allow create: if isAuthenticated() && (isAdmin() || (request.resource.data.userId == request.auth.uid) || (request.resource.data.ownerRef == request.auth.uid) || isOwner(request.resource.data.businessRef));
-      allow update, delete: if isAuthenticated() && (isAdmin() || (resource.data.userId == request.auth.uid) || (resource.data.ownerRef == request.auth.uid) || isOwner(resource.data.businessRef));
+      allow get: if isValidId(snapshotId) && isAuthenticated() && (isAdmin() || existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid) || ('businessRef' in existing() && isOwner(existing().businessRef)));
+      allow list: if isAdmin() || (isAuthenticated() && (existing().userId == request.auth.uid || existing().ownerRef == request.auth.uid));
+      allow create: if isValidId(snapshotId) && isAuthenticated() && (isAdmin() || incoming().userId == request.auth.uid || ('ownerRef' in incoming() && incoming().ownerRef == request.auth.uid) || ('businessRef' in incoming() && isOwner(incoming().businessRef)));
+      allow update, delete: if isValidId(snapshotId) && isAuthenticated() && (isAdmin() || existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid) || ('businessRef' in existing() && isOwner(existing().businessRef)));
     }
 
     // financial_alerts
     match /financial_alerts/{alertId} {
-      allow read: if isAuthenticated() && (isAdmin() || (resource.data.userId == request.auth.uid) || (resource.data.ownerRef == request.auth.uid) || isOwner(resource.data.businessRef));
-      allow create: if isAuthenticated() && (isAdmin() || (request.resource.data.userId == request.auth.uid) || (request.resource.data.ownerRef == request.auth.uid) || isOwner(request.resource.data.businessRef));
-      allow update, delete: if isAuthenticated() && (isAdmin() || (resource.data.userId == request.auth.uid) || (resource.data.ownerRef == request.auth.uid) || isOwner(resource.data.businessRef));
+      allow get: if isValidId(alertId) && isAuthenticated() && (isAdmin() || existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid) || ('businessRef' in existing() && isOwner(existing().businessRef)));
+      allow list: if isAdmin() || (isAuthenticated() && (existing().userId == request.auth.uid || existing().ownerRef == request.auth.uid));
+      allow create: if isValidId(alertId) && isAuthenticated() && (isAdmin() || incoming().userId == request.auth.uid || ('ownerRef' in incoming() && incoming().ownerRef == request.auth.uid) || ('businessRef' in incoming() && isOwner(incoming().businessRef)));
+      allow update, delete: if isValidId(alertId) && isAuthenticated() && (isAdmin() || existing().userId == request.auth.uid || ('ownerRef' in existing() && existing().ownerRef == request.auth.uid) || ('businessRef' in existing() && isOwner(existing().businessRef)));
     }
 
-    // Learning Articles: Publicly readable; Only Admins can write/publish
+    // Learning Articles: authenticated read; Only Admins can write/publish
     match /learning_articles/{articleId} {
-      allow read: if true;
+      allow read: if isAuthenticated();
       allow write: if isAdmin();
     }
 
-    // Alerts & Broadcasts: Publicly readable; Only Admins can broadcast
+    // Alerts & Broadcasts: users access only their own alerts or global broadcasts; Admins manage global alerts
     match /alerts/{alertId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow get: if isValidId(alertId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          (existing().userId == request.auth.uid || existing().isGlobal == true)
+        )
+      );
+      allow list: if isAdmin() || (
+        isAuthenticated() &&
+        (existing().userId == request.auth.uid || existing().isGlobal == true)
+      );
+      allow create: if isValidId(alertId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          incoming().userId == request.auth.uid &&
+          (!('isGlobal' in incoming()) || incoming().isGlobal == false)
+        )
+      );
+      allow update: if isValidId(alertId) && (
+        isAdmin() || (
+          isAuthenticated() &&
+          existing().userId == request.auth.uid &&
+          incoming().userId == existing().userId &&
+          (!('isGlobal' in incoming()) || incoming().isGlobal == false)
+        )
+      );
+      allow delete: if isValidId(alertId) && (
+        isAdmin() || (isAuthenticated() && existing().userId == request.auth.uid)
+      );
     }
 
-    // Regional Configurations: Publicly readable; Only Admins can update
+    // Regional Configurations: readable for active region display; Only Admins can update
     match /regionalSettings/{regionId} {
-      allow read: if true;
+      allow get: if isValidId(regionId);
+      allow list: if isAuthenticated();
       allow write: if isAdmin();
     }
 
-    // System Config & Custom Domain: Publicly readable; Only Admins can write
+    // System Config: Only Admins can write; authenticated read
     match /system_config/{configId} {
-      allow read: if true;
+      allow read: if isAuthenticated();
       allow write: if isAdmin();
     }
 
-    // Test connection collection
+    // Test connection collection (read-only health check for 'connection' doc)
     match /test/{testId} {
-      allow read, write: if true;
+      allow get: if testId == 'connection';
+      allow list, write: if false;
     }
   }
 }

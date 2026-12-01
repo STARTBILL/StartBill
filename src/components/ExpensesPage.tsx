@@ -41,6 +41,8 @@ import { ConfirmModal } from './ui/ConfirmModal';
 import { calculateTaxes } from './DeviceSimulator';
 import { getRegionalTaxConfig, calculateRegionalTaxes, CANADIAN_PROVINCES, TaxRegion } from '../lib/regionalTaxes';
 import { REGIONS } from '../data/regions';
+import { getAuthHeaders } from '../lib/authHeaders';
+import { prepareReceiptFileForOcr } from '../lib/imageCompression';
 
 interface ExpensesPageProps {
   expenses: Expense[];
@@ -106,6 +108,7 @@ export default function ExpensesPage({
   const [formNotes, setFormNotes] = useState('');
   const [formReceiptUrl, setFormReceiptUrl] = useState('');
   const [isScanningOcr, setIsScanningOcr] = useState(false);
+  const [ocrStatus, setOcrStatus] = useState<{ type: 'loading' | 'success' | 'error'; message: string } | null>(null);
 
   // Strict active region detection
   const currentRegion: TaxRegion = (activeCompany?.region || (typeof localStorage !== 'undefined' ? localStorage.getItem('startbill_region') : 'canada') || 'canada') as TaxRegion;
@@ -118,13 +121,21 @@ export default function ExpensesPage({
   const runReceiptOcr = async (dataUrl: string) => {
     if (!dataUrl || isScanningOcr) return;
     setIsScanningOcr(true);
+    setOcrStatus({ type: 'loading', message: 'Analyse OCR du reçu en cours...' });
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 30_000);
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch('/api/ocr/expense', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        signal: controller.signal,
         body: JSON.stringify({ imageData: dataUrl, region: currentRegion }),
       });
       const payload = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        throw new Error("Session expirée ou non connectée : veuillez vous reconnecter pour utiliser l'OCR.");
+      }
       if (!response.ok || !payload?.data) {
         throw new Error(payload?.error || "Impossible d'analyser le reçu par OCR.");
       }
@@ -157,10 +168,27 @@ export default function ExpensesPage({
           handleAmountOrProvinceChange(detectedHt.toFixed(2), currentRegion === 'canada' ? formProvince : formTaxMode, formCustomTaxRate);
         }
       }
-      triggerToast('Reçu analysé par OCR : les champs ont été pré-remplis !');
+
+      const hasUsefulData = Boolean(d.provider || detectedHt > 0 || Number(d.total) > 0 || d.date || d.notes);
+      if (!hasUsefulData) {
+        const emptyMsg = "Aucun montant ou fournisseur lisible sur ce document. Essayez une photo plus nette.";
+        setOcrStatus({ type: 'error', message: emptyMsg });
+        triggerToast(emptyMsg);
+      } else {
+        const summaryAmount = Number(d.total || detectedHt || 0);
+        const okMsg = `Reçu analysé${d.provider ? ` (${d.provider})` : ''}${summaryAmount > 0 ? ` — ${summaryAmount.toFixed(2)} ${regionalCurrencySymbol}` : ''} : champs pré-remplis !`;
+        setOcrStatus({ type: 'success', message: okMsg });
+        triggerToast('Reçu analysé par OCR : les champs ont été pré-remplis !');
+      }
     } catch (err: any) {
-      triggerToast(err?.message || "Erreur lors de l'analyse OCR du reçu.");
+      const errMsg =
+        err?.name === 'AbortError'
+          ? "L'analyse OCR a pris trop de temps (30s). Essayez avec une photo plus nette ou plus légère."
+          : (err?.message || "Erreur lors de l'analyse OCR du reçu.");
+      setOcrStatus({ type: 'error', message: errMsg });
+      triggerToast(errMsg);
     } finally {
+      window.clearTimeout(timeoutId);
       setIsScanningOcr(false);
     }
   };
@@ -325,6 +353,7 @@ export default function ExpensesPage({
     setFormPaymentMethod('Carte bancaire');
     setFormNotes('');
     setFormReceiptUrl('');
+    setOcrStatus(null);
     setShowModal(true);
   };
 
@@ -347,6 +376,7 @@ export default function ExpensesPage({
     setFormPaymentMethod(expense.paymentMethod || 'Carte bancaire');
     setFormNotes(expense.notes || '');
     setFormReceiptUrl(expense.receiptUrl || '');
+    setOcrStatus(null);
     setShowModal(true);
   };
 
@@ -1043,22 +1073,44 @@ export default function ExpensesPage({
                     capture="environment"
                     disabled={isScanningOcr}
                     className="hidden"
-                    onChange={(e) => {
+                    onChange={async (e) => {
                       const file = e.target.files?.[0];
-                      if (file) {
-                        const reader = new FileReader();
-                        reader.onloadend = () => {
-                          const dataUrl = reader.result as string;
-                          setFormReceiptUrl(dataUrl);
-                          runReceiptOcr(dataUrl);
-                        };
-                        reader.readAsDataURL(file);
-                      }
                       e.target.value = '';
+                      if (!file) return;
+                      try {
+                        setOcrStatus({ type: 'loading', message: 'Compression et préparation de l’image...' });
+                        const dataUrl = await prepareReceiptFileForOcr(file);
+                        setFormReceiptUrl(dataUrl);
+                        await runReceiptOcr(dataUrl);
+                      } catch (err: any) {
+                        const msg = err?.message || "Impossible de traiter ce reçu.";
+                        setOcrStatus({ type: 'error', message: msg });
+                        triggerToast(msg);
+                      }
                     }}
                   />
                 </label>
               </div>
+              {ocrStatus && (
+                <div
+                  className={`rounded-xl px-3 py-2 text-[11px] font-bold flex items-center gap-2 border ${
+                    ocrStatus.type === 'loading'
+                      ? 'bg-blue-50 text-blue-800 border-blue-200'
+                      : ocrStatus.type === 'success'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-red-50 text-red-700 border-red-200'
+                  }`}
+                >
+                  {ocrStatus.type === 'loading' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : ocrStatus.type === 'success' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{ocrStatus.message}</span>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
                   <label className="text-[10px] font-bold text-secondary-500 uppercase tracking-wider">
@@ -1395,18 +1447,20 @@ export default function ExpensesPage({
                       type="file" 
                       accept="image/*,.pdf" 
                       className="hidden" 
-                      onChange={(e) => {
+                      onChange={async (e) => {
                         const file = e.target.files?.[0];
-                        if (file) {
-                          const reader = new FileReader();
-                          reader.onloadend = () => {
-                            const dataUrl = reader.result as string;
-                            setFormReceiptUrl(dataUrl);
-                            runReceiptOcr(dataUrl);
-                          };
-                          reader.readAsDataURL(file);
-                        }
                         e.target.value = '';
+                        if (!file) return;
+                        try {
+                          setOcrStatus({ type: 'loading', message: 'Compression et préparation de l’image...' });
+                          const dataUrl = await prepareReceiptFileForOcr(file);
+                          setFormReceiptUrl(dataUrl);
+                          await runReceiptOcr(dataUrl);
+                        } catch (err: any) {
+                          const msg = err?.message || "Impossible de traiter ce reçu.";
+                          setOcrStatus({ type: 'error', message: msg });
+                          triggerToast(msg);
+                        }
                       }} 
                     />
                   </label>

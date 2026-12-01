@@ -23,6 +23,7 @@ import { REGIONS } from '../data/regions';
 import { StartBillLogo } from './common/StartBillLogo';
 import { db, auth } from '../lib/firebase';
 import { doc, setDoc, getDoc, collection, getDocs, addDoc } from 'firebase/firestore';
+import { isSafeImageSrc } from '../lib/inputSecurity';
 
 interface CompanySetupPageProps {
   setScreen: (screen: ScreenId) => void;
@@ -445,9 +446,9 @@ export default function CompanySetupPage({
                   LOGO DE L'ENTREPRISE
                 </label>
                 <div className="flex items-center gap-4">
-                  {logoUrl ? (
+                  {isSafeImageSrc(logoUrl) ? (
                     <div className="relative w-16 h-16 rounded-2xl border border-slate-200 bg-slate-50 p-1 flex items-center justify-center overflow-hidden group">
-                      <img src={logoUrl} alt="Logo" className="w-full h-full object-contain" />
+                      <img src={isSafeImageSrc(logoUrl)} alt="Logo" className="w-full h-full object-contain" />
                       <button
                         type="button"
                         onClick={handleRemoveLogo}
@@ -795,9 +796,9 @@ export default function CompanySetupPage({
               <div className="bg-slate-50/90 rounded-2xl p-4 border border-slate-200 space-y-3 text-xs">
                 <div className="flex justify-between items-start">
                   <div className="space-y-1 max-w-[170px]">
-                    {logoUrl ? (
+                    {isSafeImageSrc(logoUrl) ? (
                       <div className="w-10 h-10 mb-1 rounded-lg overflow-hidden bg-white border border-slate-200 p-0.5">
-                        <img src={logoUrl} alt="Logo" className="w-full h-full object-contain" />
+                        <img src={isSafeImageSrc(logoUrl)} alt="Logo" className="w-full h-full object-contain" />
                       </div>
                     ) : null}
                     <h3 className="font-black text-slate-900 text-sm leading-tight">
