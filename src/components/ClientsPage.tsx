@@ -35,6 +35,7 @@ import { Card } from './ui/Card';
 import { Input } from './ui/Input';
 import { Loader } from './ui/Loader';
 import { ConfirmModal } from './ui/ConfirmModal';
+import { validateClientDocumentFile, downloadSafeCsv } from '../lib/fileSecurity';
 import { 
   ClientDocument,
   ClientNote 
@@ -304,18 +305,24 @@ export default function ClientsPage({
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const newDoc: ClientDocument = {
-      id: `doc-${Date.now()}`,
-      name: file.name,
-      size: `${Math.round(file.size / 1024)} KB`,
-      date: new Date().toLocaleDateString('fr-CA', { day: 'numeric', month: 'short', year: 'numeric' }),
-      clientId: selectedClient?.id || 'CLI-002'
-    };
-    setDocuments(prev => [newDoc, ...prev]);
-    triggerToast(`Document "${file.name}" téléversé avec succès !`);
+    try {
+      const { safeName, sizeLabel } = await validateClientDocumentFile(file);
+      const newDoc: ClientDocument = {
+        id: `doc-${Date.now()}`,
+        name: safeName,
+        size: sizeLabel,
+        date: new Date().toLocaleDateString('fr-CA', { day: 'numeric', month: 'short', year: 'numeric' }),
+        clientId: selectedClient?.id || 'CLI-002'
+      };
+      setDocuments(prev => [newDoc, ...prev]);
+      triggerToast(`Document "${safeName}" vérifié et ajouté !`);
+    } catch (err: any) {
+      triggerToast(err?.message || 'Document refusé par la validation de sécurité.');
+    }
   };
 
   const handleAddNote = () => {
@@ -344,14 +351,7 @@ export default function ClientsPage({
       c.status || 'Actif',
       (c.amountDue || 0).toString()
     ]);
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Clients_StartBill_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadSafeCsv(`Clients_StartBill_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
     triggerToast('Liste des clients exportée en CSV !');
   };
 

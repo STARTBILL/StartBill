@@ -45,17 +45,11 @@ export const PricingPage: React.FC<PricingPageProps> = ({
     formatPrice 
   } = useRegional();
 
-  const { userPlan, updateUserPlan, user } = useAuth();
+  const { userPlan, updateUserPlan, user, isSuperAdmin } = useAuth();
   const effectiveCurrentPlan = (userPlan === 'enterprise' ? 'pro' : userPlan) || currentPlan || 'free';
 
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
   const [activePlan, setActivePlan] = useState<'free' | 'start' | 'pro'>(() => {
-    try {
-      const saved = localStorage.getItem('startbill_user_plan');
-      if (saved === 'pro' || saved === 'start' || saved === 'free') return saved;
-      const isProSaved = localStorage.getItem('startbill_is_pro');
-      if (isProSaved === 'true') return 'pro';
-    } catch {}
     return (effectiveCurrentPlan as any);
   });
   const [openFaq, setOpenFaq] = useState<number | null>(null);
@@ -111,58 +105,62 @@ export const PricingPage: React.FC<PricingPageProps> = ({
   };
 
   const handleChoosePlan = async (planId: 'free' | 'start' | 'pro', planName: string) => {
-    // 1. Immediately activate the selected plan in the local UI state
-    setActivePlan(planId);
-
-    // 2. Persist locally for immediate multi-screen synchronization
-    try {
-      localStorage.setItem('startbill_user_plan', planId);
-      localStorage.setItem('startbill_is_pro', planId === 'pro' ? 'true' : 'false');
-      window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: planId } }));
-    } catch (e) {
-      console.warn('Notice saving local plan:', e);
-    }
-
-    // 3. Notify parent components (DeviceSimulator / App)
-    if (onSelectPlan) {
-      onSelectPlan(planId);
-    }
-
-    // 4. Update AuthContext profile in Firestore & state
-    try {
-      await updateUserPlan(planId);
-    } catch (e) {
-      console.warn('Notice updating plan in AuthContext:', e);
-    }
-
     if (planId === 'free') {
+      setActivePlan('free');
+      try {
+        localStorage.setItem('startbill_user_plan', 'free');
+        localStorage.setItem('startbill_is_pro', 'false');
+        window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: 'free' } }));
+      } catch {}
+      if (onSelectPlan) onSelectPlan('free');
+      try {
+        await updateUserPlan('free');
+      } catch (e) {
+        console.warn('Notice updating free plan in AuthContext:', e);
+      }
       triggerToast('Votre espace est désormais configuré sur le forfait Gratuit.');
       return;
     }
 
-    triggerToast(`Félicitations ! Votre forfait ${planName.toUpperCase()} est désormais activé avec succès. Vous bénéficiez de tous les accès illimités.`);
+    if (!user?.uid) {
+      triggerToast('Veuillez vous connecter pour souscrire à un forfait payant.');
+      if (setScreen) setScreen('login');
+      return;
+    }
 
-    // 5. If Stripe keys are configured and active, offer online checkout sync
+    // Paid plans (Start / Pro) MUST go through verified Stripe Checkout unless Super Admin preview
     if (stripeConfig?.isConfigured && stripeConfig?.keyType !== 'none') {
       try {
         setIsProcessingCheckout(true);
         const res = await startStripeCheckout({
           planId,
           interval: isAnnual ? 'yearly' : 'monthly',
-          userEmail: user?.email || '',
-          userId: user?.uid || '',
           region,
         });
 
         if (res.success && res.url) {
           return;
         }
+        triggerToast(res.error || 'Impossible d’ouvrir la page de paiement sécurisée Stripe.');
       } catch (err: any) {
-        console.warn('Stripe checkout notice:', err);
+        triggerToast(err?.message || 'Erreur lors de la création de la session Stripe.');
       } finally {
         setIsProcessingCheckout(false);
       }
+      return;
     }
+
+    if (isSuperAdmin) {
+      setActivePlan(planId);
+      try {
+        await updateUserPlan(planId);
+      } catch {}
+      if (onSelectPlan) onSelectPlan(planId);
+      triggerToast(`Mode Administrateur : aperçu du forfait ${planName.toUpperCase()} activé.`);
+      return;
+    }
+
+    triggerToast('Le paiement en ligne Stripe est requis pour activer ce forfait. Configurez Stripe dans Administration ou utilisez l’essai gratuit de 5 jours.');
   };
 
   const trialInfo = getFreeTrialInfo(user?.createdAt);

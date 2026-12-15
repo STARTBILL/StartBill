@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { Client, Expense, Invoice, ScreenId } from '../types';
 import FinancialNavTabs from './FinancialNavTabs';
+import { downloadSafeCsv } from '../lib/fileSecurity';
 
 interface FinancialHistoryPageProps {
   setScreen: (screen: ScreenId) => void;
@@ -243,25 +244,16 @@ export default function FinancialHistoryPage({
     }
     const headers = ['Mois', 'Score', 'Statut', 'Variation', 'Revenus facturés', 'Dépenses', 'Factures', 'Dépenses (nb)'];
     const csvRows = evaluationRows.map((r) => [
-      `"${r.month}"`,
+      r.month,
       r.score,
-      `"${r.status}"`,
-      `"${r.variation}"`,
+      r.status,
+      r.variation,
       r.revenue.toFixed(2),
       r.expenseTotal.toFixed(2),
       r.invoiceCount,
       r.expenseCount
-    ].join(','));
-    const csvContent = [headers.join(','), ...csvRows].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `startbill_historique_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    ]);
+    downloadSafeCsv(`startbill_historique_${new Date().toISOString().split('T')[0]}.csv`, headers, csvRows);
     triggerToast?.('Historique des évaluations exporté en CSV.');
   };
 

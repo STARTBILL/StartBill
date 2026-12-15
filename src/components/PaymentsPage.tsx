@@ -30,6 +30,7 @@ import { PaymentSectionStatus, getPaymentSectionStatus, getPaymentStatusBadgeSty
 import { Button } from './ui/Button';
 import { Card } from './ui/Card';
 import { downloadInvoicePdf, stripEmojis } from '../lib/pdfGenerator';
+import { downloadSafeCsv } from '../lib/fileSecurity';
 import { StartBillLogo } from './common/StartBillLogo';
 
 interface PaymentsPageProps {
@@ -257,7 +258,7 @@ export default function PaymentsPage({
     setShowReceiptModal(true);
   };
 
-  // Export payments log to CSV
+  // Export payments log to CSV (formula-injection & filename protected)
   const handleExportCsv = () => {
     const headers = ['N° Facture', 'Client', 'Date Émission', 'Date Paiement', 'Total TTC', 'Montant Encaissé', 'Solde Restant', 'Mode de Paiement', 'Statut de Paiement'];
     const rows = filteredInvoices.map(inv => {
@@ -266,26 +267,19 @@ export default function PaymentsPage({
       const paid = inv.amountPaid !== undefined ? inv.amountPaid : (isPaid ? inv.total : 0);
       const remaining = inv.remainingBalance !== undefined ? inv.remainingBalance : (isPaid ? 0 : Math.max(0, (inv.total || 0) - paid));
       return [
-        `"${inv.id}"`,
-        `"${inv.clientName}"`,
-        `"${inv.date}"`,
-        `"${inv.paymentDate || '-'}"`,
+        inv.id,
+        inv.clientName,
+        inv.date,
+        inv.paymentDate || '-',
         (inv.total || 0).toFixed(2),
         paid.toFixed(2),
         remaining.toFixed(2),
-        `"${inv.paymentMethod || 'Non spécifié'}"`,
-        `"${pStatus}"`
+        inv.paymentMethod || 'Non spécifié',
+        pStatus
       ];
     });
 
-    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `StartBill_Encaissements_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadSafeCsv(`StartBill_Encaissements_${new Date().toISOString().split('T')[0]}.csv`, headers, rows);
     triggerToast('Journal des encaissements exporté en CSV avec succès !');
   };
 

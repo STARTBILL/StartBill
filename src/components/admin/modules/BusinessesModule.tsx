@@ -17,17 +17,24 @@ import {
   X,
   Trash2,
   RotateCcw,
+  RefreshCw,
 } from 'lucide-react';
 
 interface BusinessesModuleProps {
   businesses: AdminBusiness[];
   onUpdateBusiness: (id: string, updates: Partial<AdminBusiness>) => void;
+  onRefresh?: () => void;
+  isLoading?: boolean;
+  syncError?: string | null;
   triggerToast: (msg: string) => void;
 }
 
 export const BusinessesModule: React.FC<BusinessesModuleProps> = ({
   businesses,
   onUpdateBusiness,
+  onRefresh,
+  isLoading = false,
+  syncError = null,
   triggerToast,
 }) => {
   const [search, setSearch] = useState('');
@@ -99,10 +106,39 @@ export const BusinessesModule: React.FC<BusinessesModuleProps> = ({
 
         <div className="flex items-center gap-2">
           <span className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-750 text-xs text-slate-300 font-bold font-mono">
-            {businesses.length} entreprises répertoriées
+            {businesses.length} entreprise{businesses.length > 1 ? 's' : ''} répertoriée{businesses.length > 1 ? 's' : ''}
           </span>
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={isLoading}
+              className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+              <span>Actualiser</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {syncError && (
+        <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 text-xs text-amber-100 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>{syncError}</span>
+          </div>
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="px-3 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold cursor-pointer"
+            >
+              Réessayer
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Toolbar */}
       <div className="bg-[#0B1528] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -125,6 +161,7 @@ export const BusinessesModule: React.FC<BusinessesModuleProps> = ({
           >
             <option value="ALL">Tous les pays</option>
             <option value="Canada">Canada</option>
+            <option value="Afrique">Afrique</option>
             <option value="Sénégal">Sénégal</option>
             <option value="Côte d’Ivoire">Côte d’Ivoire</option>
             <option value="Haïti">Haïti</option>
@@ -160,7 +197,16 @@ export const BusinessesModule: React.FC<BusinessesModuleProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80 font-medium">
-              {filtered.map(b => (
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="p-8 text-center text-slate-400">
+                    {isLoading
+                      ? 'Chargement des entreprises en cours...'
+                      : 'Aucune entreprise trouvée pour ces critères.'}
+                  </td>
+                </tr>
+              ) : (
+                filtered.map(b => (
                 <tr key={b.id} className="hover:bg-slate-900/60 transition">
                   <td className="p-3.5">
                     <div className="font-bold text-white text-xs">{b.name}</div>
@@ -245,7 +291,7 @@ export const BusinessesModule: React.FC<BusinessesModuleProps> = ({
                     )}
                   </td>
                 </tr>
-              ))}
+              )))}
             </tbody>
           </table>
         </div>

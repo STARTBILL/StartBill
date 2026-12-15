@@ -1,10 +1,12 @@
 import type { Invoice } from '../types';
+import { isSafeImageSrc } from './inputSecurity';
+import { sanitizeFilename } from './fileSecurity';
 
 /**
  * Utility for generating clean, professional 1-page A4 invoice PDFs.
  * Uses an isolated off-screen staging clone at exact A4 proportion (794px) and (0,0) coordinates
  * so html2canvas never inherits scroll offsets, sidebar width, or clipping.
- * Also supports generating a jsPDF File/Blob directly for Email attachments.
+ * Sanitizes cloned DOM nodes, image URLs, and filenames before rendering/downloading.
  */
 
 export function stripEmojis(value?: string | null): string {
@@ -164,6 +166,19 @@ async function buildPdfFromDomElement(element: HTMLElement, invoiceId: string): 
     }
   }
 
+  // Strip dangerous/executable elements & inline event handlers before PDF capture
+  const dangerousEls = clonedEl.querySelectorAll('script, iframe, object, embed, link[rel="import"], foreignObject');
+  dangerousEls.forEach((el) => el.remove());
+
+  const allClonedNodes = [clonedEl, ...Array.from(clonedEl.querySelectorAll('*'))];
+  for (const node of allClonedNodes) {
+    for (const attr of Array.from(node.attributes)) {
+      if (attr.name.toLowerCase().startsWith('on')) {
+        node.removeAttribute(attr.name);
+      }
+    }
+  }
+
   // Strip any residual emojis from text nodes inside the staged invoice
   const walker = document.createTreeWalker(clonedEl, NodeFilter.SHOW_TEXT);
   let textNode = walker.nextNode();
@@ -178,7 +193,14 @@ async function buildPdfFromDomElement(element: HTMLElement, invoiceId: string): 
   for (let i = 0; i < images.length; i++) {
     const img = images[i];
     const src = img.getAttribute('src') || '';
-    if (src.startsWith('http') && !src.startsWith(window.location.origin)) {
+    const safeSrc = isSafeImageSrc(src);
+    if (!safeSrc) {
+      img.removeAttribute('src');
+      img.style.display = 'none';
+      continue;
+    }
+    img.setAttribute('src', safeSrc);
+    if (safeSrc.startsWith('http') && !safeSrc.startsWith(window.location.origin)) {
       img.crossOrigin = 'anonymous';
     }
   }
@@ -257,7 +279,7 @@ async function buildPdfFromDomElement(element: HTMLElement, invoiceId: string): 
 
     pdf.addImage(imgData, 'PNG', xOffset, yOffset, printWidth, printHeight);
 
-    const safeId = stripEmojis(invoiceId) || invoiceId;
+    const safeId = sanitizeFilename(stripEmojis(invoiceId) || invoiceId, 'facture');
     const fileName = `Facture_${safeId}.pdf`;
     const blob = pdf.output('blob');
     const file = new File([blob], fileName, { type: 'application/pdf' });
@@ -305,16 +327,30 @@ async function buildPdfFromInvoiceData(invoice: Invoice, companyName?: string): 
   y += 24;
 
   pdf.setFont('helvetica', 'normal');
-  const items = invoice.items && invoice.items.length > 0
+  const items = (invoice.items && invoice.items.length > 0
     ? invoice.items
-    : [{ description: 'Prestation de services', quantity: 1, unitPrice: invoice.subtotal, total: invoice.subtotal }];
+    : [{ description: 'Prestation de services', quantity: 1, unitPrice: invoice.subtotal, total: invoice.subtotal }]
+  ).slice(0, 100);
 
   for (const item of items) {
-    pdf.text(stripEmojis(item.description) || 'Prestation', 48, y);
-    pdf.text(String(item.quantity), 330, y);
-    pdf.text(`${Number(item.unitPrice || 0).toFixed(2)} $`, 390, y);
-    pdf.text(`${Number(item.total || 0).toFixed(2)} $`, 485, y);
+    if (y > 720) {
+      pdf.addPage();
+      y = 56;
+    }
+    const safeDesc = (stripEmojis(item.description) || 'Prestation').slice(0, 65);
+    const qty = Number.isFinite(Number(item.quantity)) ? Math.max(0, Number(item.quantity)) : 0;
+    const unitP = Number.isFinite(Number(item.unitPrice)) ? Math.max(0, Number(item.unitPrice)) : 0;
+    const lineTot = Number.isFinite(Number(item.total)) ? Math.max(0, Number(item.total)) : 0;
+    pdf.text(safeDesc, 48, y);
+    pdf.text(String(qty), 330, y);
+    pdf.text(`${unitP.toFixed(2)} $`, 390, y);
+    pdf.text(`${lineTot.toFixed(2)} $`, 485, y);
     y += 20;
+  }
+
+  if (y > 680) {
+    pdf.addPage();
+    y = 56;
   }
 
   y += 16;
@@ -338,7 +374,8 @@ async function buildPdfFromInvoiceData(invoice: Invoice, companyName?: string): 
   pdf.text('TOTAL TTC :', 330, y + 4);
   pdf.text(`${Number(invoice.total || 0).toFixed(2)} $ ${stripEmojis(invoice.currency || 'CAD')}`, 455, y + 4);
 
-  const fileName = `Facture_${safeId}.pdf`;
+  const cleanFileId = sanitizeFilename(safeId, 'facture');
+  const fileName = `Facture_${cleanFileId}.pdf`;
   const blob = pdf.output('blob');
   const file = new File([blob], fileName, { type: 'application/pdf' });
   return { blob, file, fileName };
@@ -361,10 +398,12 @@ export async function generateInvoicePdfFile({
 }
 
 export function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const safeName = sanitizeFilename(fileName, 'document.pdf');
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = fileName;
+  link.download = safeName;
+  link.rel = 'noopener noreferrer';
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

@@ -3,6 +3,7 @@ import {
   CeoMetrics,
   AdminBusiness,
   Founding100Candidate,
+  AdminUserAccount,
 } from '../adminTypes';
 import {
   TrendingUp,
@@ -32,6 +33,9 @@ interface CeoDashboardViewProps {
   metrics: CeoMetrics;
   businesses: AdminBusiness[];
   foundingCandidates: Founding100Candidate[];
+  recentUsers?: AdminUserAccount[];
+  isLoadingUsers?: boolean;
+  usersSyncError?: string | null;
   onNavigateToModule: (moduleId: any) => void;
   triggerToast: (msg: string) => void;
 }
@@ -40,12 +44,23 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
   metrics,
   businesses,
   foundingCandidates,
+  recentUsers = [],
+  isLoadingUsers = false,
+  usersSyncError = null,
   onNavigateToModule,
   triggerToast,
 }) => {
   const [timeFilter, setTimeFilter] = useState<'today' | '7d' | '30d' | '90d' | '12m'>('30d');
   const [countryFilter, setCountryFilter] = useState<'ALL' | 'CA' | 'SN' | 'CI' | 'HT'>('ALL');
   const [planFilter, setPlanFilter] = useState<'ALL' | 'Free' | 'Start' | 'Pro' | 'Business' | 'Founding 100'>('ALL');
+
+  const totalBiz = businesses.length;
+  const canadaBizCount = businesses.filter(b => b.country === 'Canada').length;
+  const africaBizCount = businesses.filter(b =>
+    ['Afrique', 'Sénégal', 'Côte d’Ivoire', 'Cameroun', 'RDC'].includes(b.country)
+  ).length;
+  const haitiBizCount = businesses.filter(b => b.country === 'Haïti').length;
+  const pct = (n: number) => (totalBiz > 0 ? Math.round((n / totalBiz) * 100) : 0);
 
   return (
     <div className="space-y-6">
@@ -399,36 +414,27 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-slate-800 text-blue-300">CA</span>
                   <span>Canada (QC, ON, BC)</span>
                 </span>
-                <span className="font-mono text-blue-400 font-bold">64% (91 entreprises)</span>
+                <span className="font-mono text-blue-400 font-bold">
+                  {pct(canadaBizCount)}% ({canadaBizCount} entreprise{canadaBizCount > 1 ? 's' : ''})
+                </span>
               </div>
               <div className="h-2 w-full bg-slate-800 rounded-full overflow-hidden">
-                <div className="h-full bg-blue-500 rounded-full" style={{ width: '64%' }} />
+                <div className="h-full bg-blue-500 rounded-full" style={{ width: `${pct(canadaBizCount)}%` }} />
               </div>
             </div>
 
             <div>
               <div className="flex justify-between text-xs font-semibold text-slate-200 mb-1">
                 <span className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-slate-800 text-emerald-300">SN</span>
-                  <span>Sénégal (Dakar, Thiès)</span>
+                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-slate-800 text-emerald-300">AF</span>
+                  <span>Afrique Francophone</span>
                 </span>
-                <span className="font-mono text-emerald-400 font-bold">18% (26 entreprises)</span>
+                <span className="font-mono text-emerald-400 font-bold">
+                  {pct(africaBizCount)}% ({africaBizCount} entreprise{africaBizCount > 1 ? 's' : ''})
+                </span>
               </div>
               <div className="h-2 w-full bg-slate-800 rounded-full overflow-hidden">
-                <div className="h-full bg-emerald-500 rounded-full" style={{ width: '18%' }} />
-              </div>
-            </div>
-
-            <div>
-              <div className="flex justify-between text-xs font-semibold text-slate-200 mb-1">
-                <span className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">CI</span>
-                  <span>Côte d’Ivoire (Abidjan)</span>
-                </span>
-                <span className="font-mono text-amber-400 font-bold">11% (16 entreprises)</span>
-              </div>
-              <div className="h-2 w-full bg-slate-800 rounded-full overflow-hidden">
-                <div className="h-full bg-amber-500 rounded-full" style={{ width: '11%' }} />
+                <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${pct(africaBizCount)}%` }} />
               </div>
             </div>
 
@@ -438,10 +444,12 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-slate-800 text-purple-300">HT</span>
                   <span>Haïti (Port-au-Prince, Cap)</span>
                 </span>
-                <span className="font-mono text-purple-400 font-bold">7% (9 entreprises)</span>
+                <span className="font-mono text-purple-400 font-bold">
+                  {pct(haitiBizCount)}% ({haitiBizCount} entreprise{haitiBizCount > 1 ? 's' : ''})
+                </span>
               </div>
               <div className="h-2 w-full bg-slate-800 rounded-full overflow-hidden">
-                <div className="h-full bg-purple-500 rounded-full" style={{ width: '7%' }} />
+                <div className="h-full bg-purple-500 rounded-full" style={{ width: `${pct(haitiBizCount)}%` }} />
               </div>
             </div>
           </div>
@@ -455,6 +463,65 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
             <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </div>
+      </div>
+
+      {/* Live Recent Registered Accounts Panel */}
+      <div className="bg-[#0B1528] border border-slate-800 rounded-2xl p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400">
+              <Users className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="font-bold text-white text-sm">Derniers comptes inscrits (Temps réel)</h3>
+              <p className="text-[11px] text-slate-400">
+                {metrics.activeUsers} compte{metrics.activeUsers > 1 ? 's' : ''} actif{metrics.activeUsers > 1 ? 's' : ''} synchronisé{metrics.activeUsers > 1 ? 's' : ''} avec la base de données
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigateToModule('users')}
+            className="px-3 py-1.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition self-start sm:self-auto"
+          >
+            <span>Voir tous les utilisateurs</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {usersSyncError ? (
+          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+            {usersSyncError}
+          </div>
+        ) : isLoadingUsers && recentUsers.length === 0 ? (
+          <div className="p-4 text-xs text-slate-400">Chargement des comptes en cours...</div>
+        ) : recentUsers.length === 0 ? (
+          <div className="p-4 text-xs text-slate-400">Aucun compte utilisateur enregistré pour le moment.</div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {recentUsers.slice(0, 6).map(u => (
+              <div
+                key={u.id}
+                className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-col justify-between gap-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white truncate">{u.fullName}</div>
+                    <div className="text-[11px] text-slate-400 font-mono truncate">{u.email}</div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/15 text-blue-300 border border-blue-500/30 shrink-0">
+                    {u.plan || 'Free'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-800/80">
+                  <span className="truncate">{u.businessName}</span>
+                  <span className="font-mono shrink-0 ml-2">{u.createdAt}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* CEO Decision Alert Center */}

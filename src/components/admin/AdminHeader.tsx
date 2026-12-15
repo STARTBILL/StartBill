@@ -23,6 +23,8 @@ interface AdminHeaderProps {
   onOpenProfile: () => void;
   onSwitchToClientApp: () => void;
   unreadAlertsCount: number;
+  isFirestoreSynced?: boolean;
+  hasSyncError?: boolean;
 }
 
 const MODULE_TITLES: Record<AdminModuleId, { number: string; title: string; category: string }> = {
@@ -58,6 +60,8 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   onOpenProfile,
   onSwitchToClientApp,
   unreadAlertsCount,
+  isFirestoreSynced = true,
+  hasSyncError = false,
 }) => {
   const [showNotifications, setShowNotifications] = useState(false);
   const current = MODULE_TITLES[activeModule] || { number: '', title: 'Admin', category: 'Général' };
@@ -82,9 +86,31 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
 
       {/* Center: Live Environment & Status Badges */}
       <div className="hidden lg:flex items-center gap-2.5">
-        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-bold">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span>Firestore Connectée</span>
+        <div
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+            hasSyncError
+              ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+              : isFirestoreSynced
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+              : 'bg-blue-500/10 border-blue-500/30 text-blue-300'
+          }`}
+        >
+          <span
+            className={`w-2 h-2 rounded-full ${
+              hasSyncError
+                ? 'bg-amber-400'
+                : isFirestoreSynced
+                ? 'bg-emerald-400 animate-pulse'
+                : 'bg-blue-400 animate-pulse'
+            }`}
+          />
+          <span>
+            {hasSyncError
+              ? 'Sync Firestore limitée'
+              : isFirestoreSynced
+              ? 'Firestore Temps Réel'
+              : 'Synchronisation...'}
+          </span>
         </div>
 
         <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-400 text-[11px] font-bold">

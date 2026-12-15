@@ -21,9 +21,10 @@ import { ScreenId } from '../types';
 import { useRegionalContext } from '../context/RegionalContext';
 import { REGIONS } from '../data/regions';
 import { StartBillLogo } from './common/StartBillLogo';
-import { db, auth } from '../lib/firebase';
+import { db, auth, sanitizeForFirestore } from '../lib/firebase';
 import { doc, setDoc, getDoc, collection, getDocs, addDoc } from 'firebase/firestore';
 import { isSafeImageSrc } from '../lib/inputSecurity';
+import { validateAndPrepareImageAsset } from '../lib/fileSecurity';
 
 interface CompanySetupPageProps {
   setScreen: (screen: ScreenId) => void;
@@ -241,21 +242,21 @@ export default function CompanySetupPage({
     }
   };
 
-  // Logo file upload handler
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Logo file upload handler (magic-byte check + canvas sanitization, SVG blocked)
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      if (file.size > 2 * 1024 * 1024) {
-        if (triggerToast) triggerToast('Le fichier est trop volumineux (max 2 Mo).');
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = reader.result as string;
-        setLogoUrl(result);
-        if (triggerToast) triggerToast('Logo importé avec succès !');
-      };
-      reader.readAsDataURL(file);
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const safeDataUrl = await validateAndPrepareImageAsset(file, {
+        maxRawBytes: 2 * 1024 * 1024,
+        maxDimension: 640,
+        mimeType: 'image/png',
+      });
+      setLogoUrl(safeDataUrl);
+      if (triggerToast) triggerToast('Logo importé et vérifié avec succès !');
+    } catch (err: any) {
+      if (triggerToast) triggerToast(err?.message || 'Impossible d’importer ce logo.');
     }
   };
 
@@ -306,7 +307,7 @@ export default function CompanySetupPage({
     try {
       const user = auth.currentUser;
       if (user && !user.isAnonymous) {
-        await setDoc(doc(db, 'users', user.uid), {
+        await setDoc(doc(db, 'users', user.uid), sanitizeForFirestore({
           companyName: updatedCompany.companyName,
           fullName: updatedCompany.ownerName || user.displayName || 'Entrepreneur',
           legalStatus: updatedCompany.legalStatus,
@@ -322,12 +323,11 @@ export default function CompanySetupPage({
           paymentTerms: updatedCompany.paymentTerms,
           companies: updatedList,
           activeCompanyId: updatedCompany.id,
-          region: activeRegion,
           currency: regionConfig.currency,
           currencySymbol: regionConfig.currencySymbol,
           hasCompletedCompanySetup: true,
           updatedAt: new Date().toISOString()
-        }, { merge: true });
+        }), { merge: true });
       }
 
       if (triggerToast) {
@@ -468,7 +468,7 @@ export default function CompanySetupPage({
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept="image/png, image/jpeg, image/webp, image/svg+xml"
+                      accept="image/png, image/jpeg, image/webp, image/gif"
                       onChange={handleLogoUpload}
                       className="hidden"
                       id="company-logo-input"
@@ -481,7 +481,7 @@ export default function CompanySetupPage({
                       <span>{logoUrl ? 'Changer le logo' : 'Importer le logo'}</span>
                     </label>
                     <p className="text-[10px] text-slate-400 font-medium">
-                      Formats recommandés : PNG, JPG, SVG (Max 2 Mo)
+                      Formats autorisés : PNG, JPG, WebP, GIF (Max 2 Mo)
                     </p>
                   </div>
                 </div>

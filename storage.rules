@@ -10,27 +10,32 @@ service firebase.storage {
     function isSuperAdmin() {
       return isSignedIn() && 
         request.auth.token.email != null && 
+        request.auth.token.email_verified == true &&
         request.auth.token.email.lower() == 'contact.startbill@gmail.com';
     }
     
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
+
+    function isSafeRasterImage() {
+      return request.resource.contentType.matches('image/(png|jpeg|jpg|webp|gif)');
+    }
     
-    // User private storage: invoices, receipts, attachments
+    // User private storage: invoices, receipts, attachments (SVG explicitly blocked)
     match /users/{userId}/{allPaths=**} {
       allow read: if isOwner(userId) || isSuperAdmin();
       allow write: if (isOwner(userId) || isSuperAdmin())
                    && request.resource.size < 10 * 1024 * 1024 // 10MB limit
-                   && (request.resource.contentType.matches('image/.*') || request.resource.contentType == 'application/pdf');
+                   && (isSafeRasterImage() || request.resource.contentType == 'application/pdf');
     }
     
-    // Public company logos (readable by recipients of public invoices)
+    // Public company logos (raster images only, SVG blocked)
     match /public/logos/{fileName} {
       allow read: if true;
       allow write: if isSignedIn()
                    && request.resource.size < 2 * 1024 * 1024 // 2MB limit
-                   && request.resource.contentType.matches('image/.*');
+                   && isSafeRasterImage();
     }
     
     // Global fallback: deny all other access

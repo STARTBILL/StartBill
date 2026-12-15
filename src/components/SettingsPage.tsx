@@ -44,12 +44,13 @@ import { Invoice, Expense, Client, ProductItem, ScreenId } from '../types';
 import { REGIONS } from '../data/regions';
 import { useRegionalContext } from '../context/RegionalContext';
 import { useAuth } from '../context/AuthContext';
-import { getStripeConfig, StripeConfigResponse } from '../lib/stripeService';
+import { getStripeConfig, startStripeCheckout, openBillingPortal, StripeConfigResponse } from '../lib/stripeService';
 import { getRegionalTaxConfig, saveRegionalTaxConfig, RegionalTaxConfig } from '../lib/regionalTaxes';
 import { LEGAL_COMPANY_INFO } from '../data/legalDocuments';
 import { FEATURE_FLAGS } from '../config/featureFlags';
 import { auth, saveUserCompaniesToFirestore } from '../lib/firebase';
 import { isSafeImageSrc } from '../lib/inputSecurity';
+import { validateAndPrepareImageAsset } from '../lib/fileSecurity';
 
 export type SupportedRegion = 'canada' | 'afrique' | 'haiti';
 
@@ -265,13 +266,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   companies = []
 }) => {
   const { regionalSettings } = useRegionalContext();
-  const { user: authUser, userPlan, updateUserPlan } = useAuth();
+  const { user: authUser, userPlan, isSuperAdmin, updateUserPlan } = useAuth();
   const activePlan: 'free' | 'start' | 'pro' =
     userPlan === 'pro' || userPlan === 'enterprise' || isPro
       ? 'pro'
       : userPlan === 'start'
         ? 'start'
         : 'free';
+
+  const [isBillingLoading, setIsBillingLoading] = useState(false);
+
+  useEffect(() => {
+    getStripeConfig().then(setStripeConfig).catch(() => {});
+  }, []);
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [hasSaved, setHasSaved] = useState(false);
@@ -469,13 +476,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   // Save all custom settings to localStorage and update active company
   const handleSaveSettings = () => {
+    const safeLogo = isSafeImageSrc(companyLogo) || '';
+    const safeSignature = isSafeImageSrc(companySignature) || '';
     localStorage.setItem('company_name', companyName);
     localStorage.setItem('company_owner', companyOwner);
     localStorage.setItem('company_ne', companyNE);
     localStorage.setItem('company_address', companyAddress);
     localStorage.setItem('company_phone', companyPhone);
-    localStorage.setItem('company_logo', companyLogo);
-    localStorage.setItem('company_signature', companySignature);
+    localStorage.setItem('company_logo', safeLogo);
+    localStorage.setItem('company_signature', safeSignature);
     localStorage.setItem('sb_company_email', companyEmail);
     localStorage.setItem('sb_company_website', companyWebsite);
     localStorage.setItem('sb_invoice_prefix', invoicePrefix);
@@ -520,8 +529,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       taxId2: companyNE,
       address: companyAddress,
       phone: companyPhone,
-      logoUrl: companyLogo,
-      companySignature,
+      logoUrl: safeLogo,
+      companySignature: safeSignature,
       email: companyEmail,
       website: companyWebsite,
       taxId1: tpsNumber,
@@ -910,17 +919,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <span>Téléverser une image</span>
                     <input 
                       type="file" 
-                      accept="image/*" 
+                      accept="image/png,image/jpeg,image/webp,image/gif" 
                       className="hidden" 
-                      onChange={(e) => {
+                      onChange={async (e) => {
                         const file = e.target.files?.[0];
-                        if (file) {
-                          const reader = new FileReader();
-                          reader.onloadend = () => {
-                            setCompanyLogo(reader.result as string);
-                            triggerToast("Logo officiel mis à jour !");
-                          };
-                          reader.readAsDataURL(file);
+                        e.target.value = '';
+                        if (!file) return;
+                        try {
+                          const safeDataUrl = await validateAndPrepareImageAsset(file, {
+                            maxRawBytes: 2 * 1024 * 1024,
+                            maxDimension: 640,
+                            mimeType: 'image/png',
+                          });
+                          setCompanyLogo(safeDataUrl);
+                          triggerToast("Logo officiel vérifié et mis à jour !");
+                        } catch (err: any) {
+                          triggerToast(err?.message || "Impossible d'importer ce logo.");
                         }
                       }}
                     />
@@ -959,17 +973,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <span>Téléverser un scan</span>
                     <input 
                       type="file" 
-                      accept="image/*" 
+                      accept="image/png,image/jpeg,image/webp,image/gif" 
                       className="hidden" 
-                      onChange={(e) => {
+                      onChange={async (e) => {
                         const file = e.target.files?.[0];
-                        if (file) {
-                          const reader = new FileReader();
-                          reader.onloadend = () => {
-                            setCompanySignature(reader.result as string);
-                            triggerToast("Signature autorisée mise à jour !");
-                          };
-                          reader.readAsDataURL(file);
+                        e.target.value = '';
+                        if (!file) return;
+                        try {
+                          const safeDataUrl = await validateAndPrepareImageAsset(file, {
+                            maxRawBytes: 2 * 1024 * 1024,
+                            maxDimension: 640,
+                            mimeType: 'image/png',
+                          });
+                          setCompanySignature(safeDataUrl);
+                          triggerToast("Signature autorisée vérifiée et mise à jour !");
+                        } catch (err: any) {
+                          triggerToast(err?.message || "Impossible d'importer cette signature.");
                         }
                       }}
                     />
@@ -2287,43 +2306,92 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 {activePlan === 'free' ? (
                   <button
                     type="button"
+                    disabled={isBillingLoading}
                     onClick={async () => {
-                      setIsPro(false);
-                      await updateUserPlan('start');
-                      window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: 'start' } }));
-                      triggerToast('Félicitations ! Votre compte a été mis à niveau vers le forfait Start.');
+                      if (stripeConfig?.isConfigured && stripeConfig?.keyType !== 'none') {
+                        setIsBillingLoading(true);
+                        try {
+                          const res = await startStripeCheckout({ planId: 'start', interval: 'monthly' });
+                          if (!res.success) {
+                            triggerToast(res.error || 'Impossible de démarrer le paiement Stripe.');
+                          }
+                        } finally {
+                          setIsBillingLoading(false);
+                        }
+                        return;
+                      }
+                      if (isSuperAdmin) {
+                        setIsPro(false);
+                        await updateUserPlan('start');
+                        window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: 'start' } }));
+                        triggerToast('Mode Admin : forfait Start activé.');
+                        return;
+                      }
+                      setScreen('pricing');
+                      triggerToast('Paiement Stripe requis pour passer au forfait Start.');
                     }}
-                    className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold px-4 py-2 rounded-xl shadow-md transition cursor-pointer flex items-center gap-1.5"
+                    className="bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-extrabold px-4 py-2 rounded-xl shadow-md transition cursor-pointer flex items-center gap-1.5"
                   >
                     <Zap className="w-3.5 h-3.5" />
-                    <span>Passer en Start (15 $/mois)</span>
+                    <span>{isBillingLoading ? 'Redirection Stripe...' : 'Passer en Start (15 $/mois)'}</span>
                   </button>
                 ) : activePlan === 'start' ? (
                   <button
                     type="button"
+                    disabled={isBillingLoading}
                     onClick={async () => {
-                      setIsPro(true);
-                      await updateUserPlan('pro');
-                      window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: 'pro' } }));
-                      triggerToast('Félicitations ! Votre compte a été mis à niveau vers le forfait Pro.');
+                      if (stripeConfig?.isConfigured && stripeConfig?.keyType !== 'none') {
+                        setIsBillingLoading(true);
+                        try {
+                          const res = await startStripeCheckout({ planId: 'pro', interval: 'monthly' });
+                          if (!res.success) {
+                            triggerToast(res.error || 'Impossible de démarrer le paiement Stripe.');
+                          }
+                        } finally {
+                          setIsBillingLoading(false);
+                        }
+                        return;
+                      }
+                      if (isSuperAdmin) {
+                        setIsPro(true);
+                        await updateUserPlan('pro');
+                        window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: 'pro' } }));
+                        triggerToast('Mode Admin : forfait Pro activé.');
+                        return;
+                      }
+                      setScreen('pricing');
+                      triggerToast('Paiement Stripe requis pour passer au forfait Pro.');
                     }}
-                    className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold px-4 py-2 rounded-xl shadow-md transition cursor-pointer flex items-center gap-1.5"
+                    className="bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-extrabold px-4 py-2 rounded-xl shadow-md transition cursor-pointer flex items-center gap-1.5"
                   >
                     <Zap className="w-3.5 h-3.5" />
-                    <span>Passer en Pro (30 $/mois)</span>
+                    <span>{isBillingLoading ? 'Redirection Stripe...' : 'Passer en Pro (30 $/mois)'}</span>
                   </button>
                 ) : (
                   <button
                     type="button"
+                    disabled={isBillingLoading}
                     onClick={async () => {
+                      if (authUser?.stripeCustomerId && stripeConfig?.isConfigured) {
+                        setIsBillingLoading(true);
+                        try {
+                          const res = await openBillingPortal(authUser.stripeCustomerId);
+                          if (!res.success) {
+                            triggerToast(res.error || 'Impossible d’ouvrir le portail de facturation Stripe.');
+                          }
+                        } finally {
+                          setIsBillingLoading(false);
+                        }
+                        return;
+                      }
                       setIsPro(false);
                       await updateUserPlan('free');
                       window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: 'free' } }));
                       triggerToast('Abonnement PRO suspendu. Compte repassé en version Gratuite.');
                     }}
-                    className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold px-3 py-2 rounded-xl transition cursor-pointer"
+                    className="bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-700 border border-rose-200 text-xs font-bold px-3 py-2 rounded-xl transition cursor-pointer"
                   >
-                    Suspendre PRO
+                    {authUser?.stripeCustomerId ? 'Gérer / Résilier sur Stripe' : 'Suspendre PRO'}
                   </button>
                 )}
               </div>

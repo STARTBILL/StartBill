@@ -54,11 +54,17 @@ import {
   Smartphone,
   Eye,
   KeyRound,
+  RefreshCw,
 } from 'lucide-react';
 
 interface ComprehensiveModulesViewProps {
   activeModule: AdminModuleId;
   users: AdminUserAccount[];
+  isLoadingUsers?: boolean;
+  usersSyncError?: string | null;
+  lastUsersSyncAt?: string | null;
+  onRefreshUsers?: () => void;
+  onToggleUserStatus?: (user: AdminUserAccount) => void;
   plans: SubscriptionPlanConfig[];
   prospects: CrmProspect[];
   markets: MarketCountryConfig[];
@@ -84,6 +90,11 @@ interface ComprehensiveModulesViewProps {
 export const ComprehensiveModulesView: React.FC<ComprehensiveModulesViewProps> = ({
   activeModule,
   users,
+  isLoadingUsers = false,
+  usersSyncError = null,
+  lastUsersSyncAt = null,
+  onRefreshUsers,
+  onToggleUserStatus,
   plans,
   prospects,
   markets,
@@ -105,76 +116,230 @@ export const ComprehensiveModulesView: React.FC<ComprehensiveModulesViewProps> =
   onUpdatePlatformConfig,
   triggerToast,
 }) => {
-  // Module 04: USERS MODULE
+  const [userSearch, setUserSearch] = useState('');
+  const [userPlanFilter, setUserPlanFilter] = useState('ALL');
+  const [userRegionFilter, setUserRegionFilter] = useState('ALL');
+  // Module 04: USERS MODULE (Live Firestore Sync)
   if (activeModule === 'users') {
+    const filteredUsers = users.filter(u => {
+      const q = userSearch.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        u.fullName.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        u.businessName.toLowerCase().includes(q);
+      const matchesPlan =
+        userPlanFilter === 'ALL' ||
+        (u.plan || 'Free').toLowerCase() === userPlanFilter.toLowerCase();
+      const matchesRegion =
+        userRegionFilter === 'ALL' ||
+        (u.country || 'Canada').toLowerCase() === userRegionFilter.toLowerCase();
+      return matchesSearch && matchesPlan && matchesRegion;
+    });
+
     return (
       <div className="space-y-6">
         <div className="bg-[#0B1528] border border-slate-800 rounded-3xl p-6 text-white flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-blue-500/20 text-blue-300 border border-blue-400/30">
-              GESTION DES UTILISATEURS
-            </span>
-            <h2 className="text-xl font-black text-white mt-1">Comptes Utilisateurs & Sécurité des Accès</h2>
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-blue-500/20 text-blue-300 border border-blue-400/30">
+                GESTION DES UTILISATEURS
+              </span>
+              {!usersSyncError && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  Synchronisé en temps réel {lastUsersSyncAt ? `• ${lastUsersSyncAt}` : ''}
+                </span>
+              )}
+            </div>
+            <h2 className="text-xl font-black text-white mt-1.5">Comptes Utilisateurs & Sécurité des Accès</h2>
             <p className="text-xs text-slate-300">
-              Vérification des courriels, révocation des sessions et attribution des rôles. Mots de passe strictement chiffrés.
+              Liste en direct des comptes inscrits dans la base de données, vérification des courriels, forfaits et gestion des accès.
             </p>
           </div>
-          <span className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-750 font-mono text-xs font-bold text-white">
-            {users.length} comptes enregistrés
-          </span>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-750 font-mono text-xs font-bold text-white">
+              {users.length} compte{users.length > 1 ? 's' : ''} enregistré{users.length > 1 ? 's' : ''}
+            </span>
+            {onRefreshUsers && (
+              <button
+                type="button"
+                onClick={onRefreshUsers}
+                disabled={isLoadingUsers}
+                className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingUsers ? 'animate-spin' : ''}`} />
+                <span>Actualiser</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {usersSyncError && (
+          <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="flex items-start gap-2.5 text-amber-100">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Impossible de lister les comptes utilisateurs pour le moment</p>
+                <p className="text-amber-200/80 mt-0.5">{usersSyncError}</p>
+              </div>
+            </div>
+            {onRefreshUsers && (
+              <button
+                type="button"
+                onClick={onRefreshUsers}
+                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shrink-0 cursor-pointer transition"
+              >
+                Réessayer
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Search & Filters */}
+        <div className="bg-[#0B1528] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center gap-2.5 text-xs">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={userSearch}
+              onChange={e => setUserSearch(e.target.value)}
+              placeholder="Rechercher par nom, courriel ou entreprise..."
+              className="w-full bg-slate-900 border border-slate-750 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+            />
+          </div>
+
+          <select
+            value={userPlanFilter}
+            onChange={e => setUserPlanFilter(e.target.value)}
+            className="bg-slate-900 border border-slate-750 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
+          >
+            <option value="ALL">Tous les forfaits</option>
+            <option value="Free">Free</option>
+            <option value="Start">Start</option>
+            <option value="Pro">Pro</option>
+            <option value="Business">Business</option>
+            <option value="Enterprise">Enterprise</option>
+          </select>
+
+          <select
+            value={userRegionFilter}
+            onChange={e => setUserRegionFilter(e.target.value)}
+            className="bg-slate-900 border border-slate-750 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
+          >
+            <option value="ALL">Toutes les régions</option>
+            <option value="Canada">Canada</option>
+            <option value="Afrique">Afrique</option>
+            <option value="Haïti">Haïti</option>
+          </select>
         </div>
 
         <div className="bg-[#0B1528] border border-slate-800 rounded-2xl overflow-hidden">
-          <table className="w-full text-left text-xs text-slate-300">
-            <thead className="bg-slate-900/90 text-slate-400 uppercase text-[10px] border-b border-slate-800">
-              <tr>
-                <th className="p-3.5">Utilisateur</th>
-                <th className="p-3.5">Entreprise / Rôle</th>
-                <th className="p-3.5">Vérification Email</th>
-                <th className="p-3.5">Sessions Actives</th>
-                <th className="p-3.5">Dernière Connexion</th>
-                <th className="p-3.5 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800 font-medium">
-              {users.map(u => (
-                <tr key={u.id} className="hover:bg-slate-900/60">
-                  <td className="p-3.5">
-                    <div className="font-bold text-white text-xs">{u.fullName}</div>
-                    <div className="text-[10px] text-slate-400 font-mono">{u.email}</div>
-                  </td>
-                  <td className="p-3.5">
-                    <div className="text-white">{u.businessName}</div>
-                    <span className="text-[10px] text-blue-400 font-mono font-bold">{u.role}</span>
-                  </td>
-                  <td className="p-3.5">
-                    {u.emailVerified ? (
-                      <span className="text-emerald-400 font-bold flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Vérifié
-                      </span>
-                    ) : (
-                      <span className="text-amber-400 font-bold flex items-center gap-1">
-                        <AlertTriangle className="w-3.5 h-3.5" /> En attente
-                      </span>
-                    )}
-                  </td>
-                  <td className="p-3.5 font-mono text-white">
-                    {u.activeSessionsCount} active{u.activeSessionsCount > 1 ? 's' : ''}
-                  </td>
-                  <td className="p-3.5 text-[11px] text-slate-400 font-mono">{u.lastLoginAt}</td>
-                  <td className="p-3.5 text-right">
-                    <button
-                      type="button"
-                      onClick={() => triggerToast(`Sessions révoquées pour ${u.email}`)}
-                      className="px-2.5 py-1 bg-slate-800 hover:bg-rose-900/40 text-slate-300 hover:text-rose-300 rounded-lg text-xs font-bold cursor-pointer transition"
-                    >
-                      Révoquer
-                    </button>
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-slate-300">
+              <thead className="bg-slate-900/90 text-slate-400 uppercase text-[10px] border-b border-slate-800">
+                <tr>
+                  <th className="p-3.5">Utilisateur</th>
+                  <th className="p-3.5">Entreprise / Type</th>
+                  <th className="p-3.5">Forfait & Région</th>
+                  <th className="p-3.5">Vérification Email</th>
+                  <th className="p-3.5">Inscription & Connexion</th>
+                  <th className="p-3.5">Statut</th>
+                  <th className="p-3.5 text-right">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-800 font-medium">
+                {isLoadingUsers && filteredUsers.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="p-8 text-center text-slate-400">
+                      Chargement des comptes en temps réel...
+                    </td>
+                  </tr>
+                ) : filteredUsers.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="p-8 text-center text-slate-400">
+                      Aucun compte utilisateur ne correspond à votre recherche.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredUsers.map(u => {
+                    const isSuper = u.role === 'SUPER_ADMIN';
+                    return (
+                      <tr key={u.id} className="hover:bg-slate-900/60">
+                        <td className="p-3.5">
+                          <div className="font-bold text-white text-xs">{u.fullName}</div>
+                          <div className="text-[10px] text-slate-400 font-mono">{u.email}</div>
+                          {u.phone && <div className="text-[10px] text-slate-500">{u.phone}</div>}
+                        </td>
+                        <td className="p-3.5">
+                          <div className="text-white">{u.businessName}</div>
+                          <span
+                            className={`text-[10px] font-mono font-bold ${
+                              isSuper
+                                ? 'text-amber-400'
+                                : u.accountType === 'admin'
+                                ? 'text-blue-400'
+                                : 'text-emerald-400'
+                            }`}
+                          >
+                            {isSuper ? 'SUPER_ADMIN' : u.accountType === 'admin' ? u.role : 'Client SaaS'}
+                          </span>
+                        </td>
+                        <td className="p-3.5">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                            {u.plan || 'Free'}
+                          </span>
+                          <div className="text-[10px] text-slate-400 mt-1">{u.country}</div>
+                        </td>
+                        <td className="p-3.5">
+                          {u.emailVerified ? (
+                            <span className="text-emerald-400 font-bold flex items-center gap-1">
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Vérifié
+                            </span>
+                          ) : (
+                            <span className="text-amber-400 font-bold flex items-center gap-1">
+                              <AlertTriangle className="w-3.5 h-3.5" /> En attente
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3.5 text-[11px] text-slate-400 font-mono">
+                          <div>Créé : {u.createdAt}</div>
+                          <div className="text-[10px] text-slate-500">Actif : {u.lastLoginAt}</div>
+                        </td>
+                        <td className="p-3.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              u.status === 'suspended'
+                                ? 'bg-rose-500/10 text-rose-300 border-rose-500/30'
+                                : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                            }`}
+                          >
+                            {u.status === 'suspended' ? 'Suspendu' : 'Actif'}
+                          </span>
+                        </td>
+                        <td className="p-3.5 text-right">
+                          {!isSuper && onToggleUserStatus ? (
+                            <button
+                              type="button"
+                              onClick={() => onToggleUserStatus(u)}
+                              className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition ${
+                                u.status === 'suspended'
+                                  ? 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300'
+                                  : 'bg-slate-800 hover:bg-rose-900/40 text-slate-300 hover:text-rose-300'
+                              }`}
+                            >
+                              {u.status === 'suspended' ? 'Réactiver' : 'Suspendre'}
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-slate-500 font-mono">Protégé</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     );

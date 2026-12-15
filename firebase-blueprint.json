@@ -15,6 +15,9 @@
         "plan": { "type": "string" },
         "region": { "type": "string" },
         "status": { "type": "string" },
+        "stripeCustomerId": { "type": "string" },
+        "stripeSubscriptionId": { "type": "string" },
+        "lastVerifiedStripeSessionId": { "type": "string" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
@@ -33,6 +36,9 @@
         "currency": { "type": "string" },
         "interval": { "type": "string" },
         "status": { "type": "string" },
+        "stripeCustomerId": { "type": "string" },
+        "stripeSubscriptionId": { "type": "string" },
+        "lastVerifiedStripeSessionId": { "type": "string" },
         "startDate": { "type": "string" },
         "nextBillingDate": { "type": "string" }
       },

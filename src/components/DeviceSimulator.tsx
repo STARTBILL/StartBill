@@ -90,6 +90,8 @@ import { useAuth } from '../context/AuthContext';
 import { isSuperAdminEmail, SUPER_ADMIN_EMAIL } from '../lib/authSecurity';
 import { prepareReceiptFile } from '../lib/imageCompression';
 import { openSafeExternalWindow, isSafeImageSrc } from '../lib/inputSecurity';
+import { sanitizeFilename, escapeCsvCell } from '../lib/fileSecurity';
+import { getStripeConfig, startStripeCheckout, verifyStripeCheckoutSession } from '../lib/stripeService';
 import { getRegionalTaxConfig, calculateRegionalTaxes, TaxRegion } from '../lib/regionalTaxes';
 import { StartBillLogo, StartBillIcon } from './common/StartBillLogo';
 import { getUserCompaniesFromFirestore, saveUserCompaniesToFirestore } from '../lib/firebase';
@@ -314,6 +316,8 @@ export default function DeviceSimulator({
       : userPlan === 'start'
         ? 'start'
         : localPlan;
+
+  const processedStripeSessionRef = useRef<string | null>(null);
 
   // Single source of truth derived from App.tsx and AuthContext
   const currentUser = firebaseUser && !firebaseUser.isAnonymous ? firebaseUser : (authUser && !authUser.isAnonymous ? authUser : null);
@@ -1002,6 +1006,98 @@ export default function DeviceSimulator({
     }
   };
 
+  // Handle verified Stripe Checkout redirects (?payment_success=true, ?invoice_paid=true, ?payment_canceled=true)
+  useEffect(() => {
+    if (!firebaseUser || firebaseUser.isAnonymous) return;
+    let params: URLSearchParams;
+    try {
+      params = new URLSearchParams(window.location.search);
+    } catch {
+      return;
+    }
+
+    const paymentSuccess = params.get('payment_success') === 'true';
+    const paymentCanceled = params.get('payment_canceled') === 'true';
+    const invoicePaid = params.get('invoice_paid') === 'true';
+    const invoiceCanceled = params.get('invoice_canceled') === 'true';
+    const sessionId = params.get('session_id') || '';
+    const paidInvoiceId = params.get('invoiceId') || '';
+
+    if (!paymentSuccess && !paymentCanceled && !invoicePaid && !invoiceCanceled) {
+      return;
+    }
+
+    const cleanUrlParams = () => {
+      try {
+        const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
+        window.history.replaceState({}, '', cleanUrl);
+      } catch {}
+    };
+
+    if (paymentCanceled) {
+      cleanUrlParams();
+      triggerToast('Paiement Stripe annulé. Votre forfait actuel reste inchangé.');
+      return;
+    }
+
+    if (invoiceCanceled) {
+      cleanUrlParams();
+      triggerToast('Règlement de facture par Stripe annulé.');
+      return;
+    }
+
+    if (!sessionId || processedStripeSessionRef.current === sessionId) {
+      if (!sessionId && (paymentSuccess || invoicePaid)) {
+        cleanUrlParams();
+        triggerToast('Session Stripe manquante pour valider le paiement.');
+      }
+      return;
+    }
+
+    processedStripeSessionRef.current = sessionId;
+
+    verifyStripeCheckoutSession(sessionId).then(async (result) => {
+      cleanUrlParams();
+      if (!result.verified) {
+        triggerToast(result.error || 'Paiement Stripe non confirmé par le serveur.');
+        return;
+      }
+
+      if (paymentSuccess && result.mode === 'subscription' && result.planId) {
+        await updateUserPlan(result.planId, {
+          stripeSessionId: sessionId,
+          stripeCustomerId: result.customerId,
+          stripeSubscriptionId: result.subscriptionId,
+        });
+        setLocalPlan(result.planId);
+        setIsPro(result.planId === 'pro');
+        window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: result.planId } }));
+        triggerToast(`Paiement vérifié ! Votre forfait ${result.planId.toUpperCase()} est maintenant actif.`);
+        return;
+      }
+
+      if (invoicePaid && result.mode === 'payment' && result.invoiceId) {
+        if (paidInvoiceId && result.invoiceId !== paidInvoiceId) {
+          triggerToast('Incohérence détectée sur le numéro de facture Stripe.');
+          return;
+        }
+        if (!result.alreadyCredited && typeof result.amountPaid === 'number' && result.amountPaid > 0) {
+          await handleRecordPayment(
+            result.invoiceId,
+            result.amountPaid,
+            'Stripe',
+            new Date().toISOString().split('T')[0],
+            sessionId
+          );
+        }
+        triggerToast(`Paiement Stripe confirmé pour la facture ${result.invoiceId} !`);
+      }
+    }).catch(() => {
+      cleanUrlParams();
+      triggerToast('Impossible de vérifier la transaction Stripe pour le moment.');
+    });
+  }, [firebaseUser]);
+
   // Handler for adding or editing an expense
   const handleCreateExpenseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1141,17 +1237,26 @@ export default function DeviceSimulator({
     }
   };
 
-  // Export files
+  // Export files (CSV formula-injection & filename sanitized)
   const triggerDownloadCSV = (filename: string, content: string) => {
-    const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+    const safeFilename = sanitizeFilename(filename, 'export.csv');
+    const sanitizedLines = content.split(/\r?\n/).map((line) =>
+      line
+        .split(',')
+        .map((cell) => escapeCsvCell(cell.replace(/^"|"$/g, '').replace(/""/g, '"')))
+        .join(',')
+    );
+    const blob = new Blob(['\uFEFF' + sanitizedLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', filename);
+    link.setAttribute('download', safeFilename);
+    link.setAttribute('rel', 'noopener noreferrer');
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    triggerToast(`Export ${filename} téléchargé !`);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    triggerToast(`Export ${safeFilename} téléchargé !`);
   };
 
   // Status badging utility
@@ -4512,20 +4617,38 @@ export default function DeviceSimulator({
                 type="button"
                 onClick={async () => {
                   const nextPlan = effectivePlan === 'start' ? 'pro' : 'start';
-                  setLocalPlan(nextPlan);
-                  setIsPro(nextPlan === 'pro');
-                  await updateUserPlan(nextPlan);
-                  window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: nextPlan } }));
+                  if (isSuperAdminUser) {
+                    setLocalPlan(nextPlan);
+                    setIsPro(nextPlan === 'pro');
+                    await updateUserPlan(nextPlan);
+                    window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: nextPlan } }));
+                    setShowProUpgradeModal(false);
+                    triggerToast(
+                      nextPlan === 'pro'
+                        ? 'Mode Admin : forfait Pro activé !'
+                        : 'Mode Admin : forfait Start activé !'
+                    );
+                    return;
+                  }
+                  const cfg = await getStripeConfig();
+                  if (cfg.isConfigured && cfg.keyType !== 'none') {
+                    const res = await startStripeCheckout({
+                      planId: nextPlan,
+                      interval: 'monthly',
+                      region: currentRegion,
+                    });
+                    if (!res.success) {
+                      triggerToast(res.error || 'Impossible d’ouvrir le paiement Stripe.');
+                    }
+                    return;
+                  }
                   setShowProUpgradeModal(false);
-                  triggerToast(
-                    nextPlan === 'pro'
-                      ? 'Félicitations ! Votre forfait Pro est maintenant activé !'
-                      : 'Félicitations ! Votre forfait Start est maintenant activé !'
-                  );
+                  setScreen('pricing');
+                  triggerToast('Veuillez finaliser le paiement Stripe depuis la page Forfaits & Tarifs.');
                 }}
                 className="w-full bg-[#1F6FEB] hover:bg-[#1a5fcd] text-white text-xs font-extrabold py-3 rounded-xl shadow-lg shadow-[#1F6FEB]/20 transition text-center block min-h-[44px] cursor-pointer"
               >
-                {effectivePlan === 'start' ? 'Activer mon accès Pro instantané' : 'Activer mon accès Start instantané'}
+                {effectivePlan === 'start' ? 'Passer au forfait Pro via Stripe' : 'Passer au forfait Start via Stripe'}
               </button>
 
               <button

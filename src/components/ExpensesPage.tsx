@@ -39,6 +39,7 @@ import { calculateTaxes } from './DeviceSimulator';
 import { getRegionalTaxConfig, calculateRegionalTaxes, CANADIAN_PROVINCES, TaxRegion } from '../lib/regionalTaxes';
 import { REGIONS } from '../data/regions';
 import { prepareReceiptFile } from '../lib/imageCompression';
+import { downloadSafeCsv } from '../lib/fileSecurity';
 
 interface ExpensesPageProps {
   expenses: Expense[];
@@ -408,31 +409,24 @@ export default function ExpensesPage({
   const totalTaxesRecoverable = filteredExpenses.reduce((sum, e) => sum + (e.tps || (e.total - e.amountHt)), 0);
   const uniqueProvidersCount = new Set(expenses.map(e => e.provider.trim())).size;
 
-  // Export expenses to CSV
+  // Export expenses to CSV (formula-injection & filename protected)
   const handleExportCsv = () => {
     const headers = ['N°', 'Fournisseur', 'Catégorie', 'Date', 'Mode de paiement', 'Montant HT', 'TPS (5%)', 'TVQ (9.975%)', 'Total TTC', 'Admissibilité', 'Notes'];
     const rows = filteredExpenses.map((exp, idx) => [
-      `"${exp.id || idx + 1}"`,
-      `"${exp.provider}"`,
-      `"${exp.category}"`,
-      `"${exp.date}"`,
-      `"${exp.paymentMethod || 'Carte bancaire'}"`,
+      exp.id || idx + 1,
+      exp.provider,
+      exp.category,
+      exp.date,
+      exp.paymentMethod || 'Carte bancaire',
       (exp.amountHt || (exp.total / 1.05)).toFixed(2),
       (exp.tps || (exp.total * 0.05 / 1.05)).toFixed(2),
       (exp.total - (exp.amountHt || (exp.total / 1.05)) - (exp.tps || 0)).toFixed(2),
       exp.total.toFixed(2),
-      '"100% Déductible"',
-      `"${(exp.notes || '').replace(/"/g, '""')}"`
+      '100% Déductible',
+      exp.notes || ''
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `StartBill_Depenses_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadSafeCsv(`StartBill_Depenses_${new Date().toISOString().split('T')[0]}.csv`, headers, rows);
     triggerToast('Journal des dépenses exporté en CSV avec succès !');
   };
 

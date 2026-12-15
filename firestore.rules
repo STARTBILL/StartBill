@@ -121,6 +121,9 @@ service cloud.firestore {
         isOptStr(data, 'paymentTerms', 100) &&
         isOptStr(data, 'activeCompanyId', 128) &&
         isOptStr(data, 'currencySymbol', 16) &&
+        isOptStr(data, 'stripeCustomerId', 128) &&
+        isOptStr(data, 'stripeSubscriptionId', 128) &&
+        isOptStr(data, 'lastVerifiedStripeSessionId', 200) &&
         isOptCurrency(data) &&
         isOptRegion(data) &&
         isOptBool(data, 'regionLocked') &&
@@ -128,6 +131,27 @@ service cloud.firestore {
         isOptList(data, 'companies', 20) &&
         isOptList(data, 'dismissedNotificationIds', 500) &&
         isOptList(data, 'readNotificationIds', 500);
+    }
+
+    function hasValidStripeSessionProof(data) {
+      return 'lastVerifiedStripeSessionId' in data &&
+        data.lastVerifiedStripeSessionId is string &&
+        data.lastVerifiedStripeSessionId.matches('^cs_(test|live)_[A-Za-z0-9_]{8,200}$');
+    }
+
+    function isValidSubscription(data) {
+      return 'userId' in data &&
+        data.userId is string &&
+        isValidId(data.userId) &&
+        isOptStr(data, 'id', 128) &&
+        isOptStr(data, 'userEmail', 254) &&
+        isOptStr(data, 'stripeCustomerId', 128) &&
+        isOptStr(data, 'stripeSubscriptionId', 128) &&
+        isOptStr(data, 'lastVerifiedStripeSessionId', 200) &&
+        (!('plan' in data) || data.plan in ['free', 'start', 'pro']) &&
+        (!('status' in data) || data.status in ['active', 'trialing', 'past_due', 'canceled', 'inactive']) &&
+        isOptNonNegNum(data, 'amount') &&
+        isOptCurrency(data);
     }
 
     function isValidBusiness(data) {
@@ -280,7 +304,7 @@ service cloud.firestore {
           (!('role' in incoming()) || incoming().role == 'user') &&
           (!('isSuperAdmin' in incoming()) || incoming().isSuperAdmin == false) &&
           (!('uid' in incoming()) || incoming().uid == request.auth.uid) &&
-          (!('plan' in incoming()) || incoming().plan in ['free', 'start', 'pro'])
+          (!('plan' in incoming()) || incoming().plan == 'free')
         )
       );
       allow update: if isValidId(userId) && isValidUser(incoming()) && (
@@ -290,7 +314,7 @@ service cloud.firestore {
           (!('isSuperAdmin' in incoming()) || (('isSuperAdmin' in existing()) && incoming().isSuperAdmin == existing().isSuperAdmin)) &&
           (!('uid' in incoming()) || !('uid' in existing()) || incoming().uid == existing().uid) &&
           (!('region' in incoming()) || !('region' in existing()) || incoming().region == existing().region) &&
-          (!('plan' in incoming()) || incoming().plan in ['free', 'start', 'pro'])
+          (!('plan' in incoming()) || incoming().plan == 'free' || (('plan' in existing()) && incoming().plan == existing().plan) || (incoming().plan in ['start', 'pro'] && hasValidStripeSessionProof(incoming())))
         )
       );
       allow delete: if isValidId(userId) && (isAdmin() || isUserSelf(userId));
@@ -480,23 +504,25 @@ service cloud.firestore {
       );
     }
 
-    // Subscriptions: strict ownership (no resource == null hijack)
+    // Subscriptions: strict ownership, sub_<uid> confinement & Stripe session proof on paid plans
     match /subscriptions/{subscriptionId} {
       allow get: if isValidId(subscriptionId) && (isAdmin() || (isAuthenticated() && existing().userId == request.auth.uid));
       allow list: if isAdmin() || (isAuthenticated() && existing().userId == request.auth.uid);
-      allow create: if isValidId(subscriptionId) && (
+      allow create: if isValidId(subscriptionId) && isValidSubscription(incoming()) && (
         isAdmin() || (
           isAuthenticated() &&
+          subscriptionId == ('sub_' + request.auth.uid) &&
           incoming().userId == request.auth.uid &&
-          (!('plan' in incoming()) || incoming().plan in ['free', 'start', 'pro'])
+          (!('plan' in incoming()) || incoming().plan == 'free' || (incoming().plan in ['start', 'pro'] && hasValidStripeSessionProof(incoming())))
         )
       );
-      allow update: if isValidId(subscriptionId) && (
+      allow update: if isValidId(subscriptionId) && isValidSubscription(incoming()) && (
         isAdmin() || (
           isAuthenticated() &&
+          subscriptionId == ('sub_' + request.auth.uid) &&
           existing().userId == request.auth.uid &&
           incoming().userId == existing().userId &&
-          (!('plan' in incoming()) || incoming().plan in ['free', 'start', 'pro'])
+          (!('plan' in incoming()) || incoming().plan == 'free' || (('plan' in existing()) && incoming().plan == existing().plan) || (incoming().plan in ['start', 'pro'] && hasValidStripeSessionProof(incoming())))
         )
       );
       allow delete: if isValidId(subscriptionId) && isAdmin();

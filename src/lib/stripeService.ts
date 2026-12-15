@@ -200,8 +200,6 @@ export async function testCreateDemoCheckout(): Promise<{
       body: JSON.stringify({
         planId: 'start',
         interval: 'monthly',
-        userEmail: 'test.policy@startbill.com',
-        userId: 'admin_test_session',
         region: 'canada'
       }),
     });
@@ -299,5 +297,43 @@ export async function createInvoiceOnlinePayment(params: {
     return { success: false, error: data.error || 'Erreur génération lien Stripe' };
   } catch (err: any) {
     return { success: false, error: err.message };
+  }
+}
+
+export interface VerifiedCheckoutResult {
+  verified: boolean;
+  alreadyCredited?: boolean;
+  mode?: 'subscription' | 'payment';
+  planId?: 'start' | 'pro';
+  invoiceId?: string;
+  amountPaid?: number;
+  currency?: string;
+  customerId?: string;
+  subscriptionId?: string;
+  sessionId?: string;
+  error?: string;
+}
+
+export async function verifyStripeCheckoutSession(sessionId: string): Promise<VerifiedCheckoutResult> {
+  try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch('/api/stripe/verify-checkout-session', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ sessionId }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.verified) {
+      return {
+        verified: false,
+        error: data?.error || 'Impossible de vérifier le paiement Stripe.',
+      };
+    }
+    return data as VerifiedCheckoutResult;
+  } catch (err: any) {
+    return {
+      verified: false,
+      error: err?.message || 'Erreur lors de la vérification du paiement Stripe.',
+    };
   }
 }

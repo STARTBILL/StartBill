@@ -26,6 +26,7 @@ import { Button } from './ui/Button';
 import { Card } from './ui/Card';
 import { getRegionalTaxConfig, TaxRegion } from '../lib/regionalTaxes';
 import { REGIONS } from '../data/regions';
+import { downloadSafeCsv } from '../lib/fileSecurity';
 
 export interface ReportsPageProps {
   invoices: Invoice[];
@@ -288,7 +289,7 @@ export default function ReportsPage({
       .slice(0, 5);
   }, [filteredInvoices]);
 
-  // CSV Export
+  // CSV Export (formula-injection & filename protected)
   const handleExportCsv = () => {
     const headers = ['Métrique Financière', 'Montant ($ CAD)', 'Période'];
     const rows = [
@@ -307,14 +308,7 @@ export default function ReportsPage({
       ['Solde Total Fiscal Net', taxSummary.netTotalTaxes.toFixed(2), selectedPeriod]
     ];
 
-    const csvContent = 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows.map(r => r.map(c => `"${c}"`).join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `StartBill_Rapport_Financier_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadSafeCsv(`StartBill_Rapport_Financier_${new Date().toISOString().split('T')[0]}.csv`, headers, rows);
     triggerToast('Rapport financier exporté en format CSV avec succès !');
   };
 

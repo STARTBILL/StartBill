@@ -77,93 +77,298 @@ function maskKey(key: string): string {
   return `${prefix}...${suffix}`;
 }
 
+// Bounded idempotency & server-verified Stripe billing caches
+const WEBHOOK_EVENT_TTL_MS = 24 * 60 * 60 * 1000;
+const processedWebhookEvents = new Map<string, number>();
+const verifiedSessionClaims = new Map<string, {
+  uid: string;
+  mode: string;
+  planId?: 'start' | 'pro';
+  invoiceId?: string;
+  customerId?: string;
+  subscriptionId?: string;
+  amountPaid?: number;
+  currency?: string;
+  processedAt: number;
+}>();
+const customerToUserMap = new Map<string, string>();
+const userToCustomerMap = new Map<string, string>();
+
+function pruneBoundedMap<V>(map: Map<string, V>, maxEntries: number, getTimestamp: (v: V) => number, ttlMs: number) {
+  const now = Date.now();
+  if (map.size > maxEntries) {
+    for (const [k, v] of map.entries()) {
+      if (now - getTimestamp(v) > ttlMs) {
+        map.delete(k);
+      }
+    }
+    while (map.size > maxEntries) {
+      const oldestKey = map.keys().next().value;
+      if (!oldestKey) break;
+      map.delete(oldestKey);
+    }
+  }
+}
+
+async function resolveUserIdFromStripeCustomer(customerId: string, metadataUserId?: string): Promise<string | undefined> {
+  if (metadataUserId && /^[a-zA-Z0-9_-]{1,128}$/.test(metadataUserId)) {
+    return metadataUserId;
+  }
+  const mapped = customerToUserMap.get(customerId);
+  if (mapped) return mapped;
+  if (stripe && customerId) {
+    try {
+      const customer = await stripe.customers.retrieve(customerId);
+      if (customer && !customer.deleted) {
+        const activeCustomer = customer as Stripe.Customer;
+        const metaUid = activeCustomer.metadata?.userId;
+        if (metaUid && /^[a-zA-Z0-9_-]{1,128}$/.test(metaUid)) {
+          customerToUserMap.set(customerId, metaUid);
+          return metaUid;
+        }
+      }
+    } catch {}
+  }
+  return undefined;
+}
+
+async function syncSubscriptionToFirestoreSafe(params: {
+  userId: string;
+  plan: 'free' | 'start' | 'pro';
+  status: 'active' | 'trialing' | 'past_due' | 'canceled' | 'inactive';
+  customerId?: string;
+  subscriptionId?: string;
+  userEmail?: string;
+  sessionId?: string;
+}) {
+  if (!db) return;
+  try {
+    await setDoc(doc(db, 'users', params.userId), {
+      plan: params.plan,
+      ...(params.customerId ? { stripeCustomerId: params.customerId } : {}),
+      ...(params.subscriptionId ? { stripeSubscriptionId: params.subscriptionId } : {}),
+      ...(params.sessionId ? { lastVerifiedStripeSessionId: params.sessionId } : {}),
+      updatedAt: new Date().toISOString(),
+    }, { merge: true });
+
+    const subId = `sub_${params.userId}`;
+    await setDoc(doc(db, 'subscriptions', subId), {
+      id: subId,
+      userId: params.userId,
+      ...(params.userEmail ? { userEmail: params.userEmail } : {}),
+      plan: params.plan,
+      status: params.status,
+      ...(params.customerId ? { stripeCustomerId: params.customerId } : {}),
+      ...(params.subscriptionId ? { stripeSubscriptionId: params.subscriptionId } : {}),
+      ...(params.sessionId ? { lastVerifiedStripeSessionId: params.sessionId } : {}),
+      updatedAt: new Date().toISOString(),
+    }, { merge: true });
+  } catch (err: any) {
+    console.warn('[Stripe Server] Firestore subscription sync skipped (rules/IAM):', err?.message || err);
+  }
+}
+
 // -------------------------------------------------------------
-// 1. STRIPE WEBHOOK (Raw body parser must be mounted first)
+// 1. STRIPE WEBHOOK (Raw body parser + Fail-Closed Signature & Replay Protection)
 // -------------------------------------------------------------
 app.post(
   '/api/stripe/webhook',
   express.raw({ type: 'application/json' }),
   async (req: Request, res: Response): Promise<void> => {
     if (!stripe) {
-      res.status(500).json({ error: 'Stripe not initialized' });
+      res.status(503).json({ error: 'Stripe non initialisé sur le serveur.' });
+      return;
+    }
+
+    if (!stripeWebhookSecret) {
+      console.error('[Stripe Webhook] Rejected: STRIPE_WEBHOOK_SECRET is not configured.');
+      res.status(503).json({ error: 'Secret webhook Stripe non configuré : vérification de signature obligatoire.' });
       return;
     }
 
     const sig = req.headers['stripe-signature'];
-    let event: Stripe.Event;
-
-    try {
-      if (stripeWebhookSecret && sig) {
-        event = stripe.webhooks.constructEvent(req.body, sig as string, stripeWebhookSecret);
-      } else {
-        // If webhook secret is not yet configured, parse raw body directly in development
-        event = JSON.parse(req.body.toString());
-      }
-    } catch (err: any) {
-      console.error(`[Stripe Webhook] Verification error: ${err.message}`);
-      res.status(400).send(`Webhook Error: ${err.message}`);
+    if (typeof sig !== 'string' || !sig.trim()) {
+      res.status(400).json({ error: 'En-tête stripe-signature manquant.' });
       return;
     }
 
-    console.log(`[Stripe Webhook] Received event: ${event.type}`);
+    let event: Stripe.Event;
+    try {
+      event = stripe.webhooks.constructEvent(req.body, sig.trim(), stripeWebhookSecret);
+    } catch (err: any) {
+      console.error(`[Stripe Webhook] Signature verification failed: ${err.message}`);
+      res.status(400).json({ error: `Webhook Signature Error: ${err.message}` });
+      return;
+    }
+
+    // Replay protection (idempotency on verified event.id)
+    if (processedWebhookEvents.has(event.id)) {
+      res.json({ received: true, duplicate: true });
+      return;
+    }
+    processedWebhookEvents.set(event.id, Date.now());
+    pruneBoundedMap(processedWebhookEvents, 5000, (ts) => ts, WEBHOOK_EVENT_TTL_MS);
+
+    console.log(`[Stripe Webhook] Verified event ${event.id}: ${event.type}`);
 
     try {
       switch (event.type) {
-        case 'checkout.session.completed': {
+        case 'checkout.session.completed':
+        case 'checkout.session.async_payment_succeeded': {
           const session = event.data.object as Stripe.Checkout.Session;
+          if (session.payment_status !== 'paid' && session.payment_status !== 'no_payment_required') {
+            console.log(`[Stripe Webhook] Session ${session.id} not yet paid (${session.payment_status}); awaiting async settlement.`);
+            break;
+          }
+
           const userId = session.client_reference_id || session.metadata?.userId;
-          const planId = session.metadata?.planId || 'start';
-          const customerId = session.customer as string;
+          const customerId = typeof session.customer === 'string' ? session.customer : undefined;
+          const subscriptionId = typeof session.subscription === 'string' ? session.subscription : undefined;
 
-          if (userId && db) {
-            console.log(`[Stripe Webhook] Updating subscription for user ${userId} -> plan: ${planId}`);
-            // Update User Profile
-            await setDoc(doc(db, 'users', userId), {
-              plan: planId,
-              stripeCustomerId: customerId,
-              updatedAt: new Date().toISOString(),
-            }, { merge: true });
+          if (userId && customerId) {
+            customerToUserMap.set(customerId, userId);
+            userToCustomerMap.set(userId, customerId);
+          }
 
-            // Create/Update Subscription Doc
-            const subId = `sub_${userId}`;
-            await setDoc(doc(db, 'subscriptions', subId), {
-              id: subId,
-              userId,
-              userEmail: session.customer_details?.email || session.customer_email || '',
-              plan: planId,
-              status: 'active',
-              stripeCustomerId: customerId,
-              stripeSubscriptionId: session.subscription as string,
-              startDate: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            }, { merge: true });
+          if (session.mode === 'subscription') {
+            const rawPlan = session.metadata?.planId;
+            const planId: 'start' | 'pro' | null = rawPlan === 'pro' ? 'pro' : (rawPlan === 'start' ? 'start' : null);
+            if (userId && planId) {
+              verifiedSessionClaims.set(session.id, {
+                uid: userId,
+                mode: 'subscription',
+                planId,
+                customerId,
+                subscriptionId,
+                processedAt: Date.now(),
+              });
+              pruneBoundedMap(verifiedSessionClaims, 5000, (v) => v.processedAt, WEBHOOK_EVENT_TTL_MS);
+
+              await syncSubscriptionToFirestoreSafe({
+                userId,
+                plan: planId,
+                status: 'active',
+                customerId,
+                subscriptionId,
+                userEmail: session.customer_details?.email || session.customer_email || undefined,
+                sessionId: session.id,
+              });
+            }
+          } else if (session.mode === 'payment' && session.metadata?.invoiceId && userId) {
+            const safeInvId = session.metadata.invoiceId;
+            verifiedSessionClaims.set(session.id, {
+              uid: userId,
+              mode: 'payment',
+              invoiceId: safeInvId,
+              customerId,
+              amountPaid: typeof session.amount_total === 'number' ? session.amount_total : undefined,
+              currency: session.currency || undefined,
+              processedAt: Date.now(),
+            });
+            pruneBoundedMap(verifiedSessionClaims, 5000, (v) => v.processedAt, WEBHOOK_EVENT_TTL_MS);
+
+            if (db && /^[a-zA-Z0-9_-]{1,128}$/.test(safeInvId)) {
+              try {
+                const invSnap = await getDoc(doc(db, 'invoices', safeInvId));
+                if (invSnap.exists() && invSnap.data()?.userId === userId) {
+                  await updateDoc(doc(db, 'invoices', safeInvId), {
+                    status: 'Payée',
+                    paymentStatus: 'paid',
+                    paymentMethod: 'Stripe',
+                    paymentDate: new Date().toISOString().split('T')[0],
+                    remainingBalance: 0,
+                    amountPaid: Number(invSnap.data()?.total ?? 0),
+                    updatedAt: new Date().toISOString(),
+                  });
+                }
+              } catch (invErr: any) {
+                console.warn('[Stripe Webhook] Invoice sync skipped:', invErr?.message || invErr);
+              }
+            }
           }
           break;
         }
 
         case 'customer.subscription.updated': {
           const subscription = event.data.object as Stripe.Subscription;
-          const customerId = subscription.customer as string;
-          const status = subscription.status === 'active' ? 'active' : 'inactive';
-          console.log(`[Stripe Webhook] Subscription updated for customer ${customerId}: ${status}`);
+          const customerId = typeof subscription.customer === 'string' ? subscription.customer : '';
+          const userId = await resolveUserIdFromStripeCustomer(customerId, subscription.metadata?.userId);
+          const rawPlan = subscription.metadata?.planId;
+          const activePlan: 'start' | 'pro' = rawPlan === 'pro' ? 'pro' : 'start';
+
+          let mappedStatus: 'active' | 'trialing' | 'past_due' | 'canceled' | 'inactive' = 'inactive';
+          let effectivePlan: 'free' | 'start' | 'pro' = 'free';
+
+          if (subscription.status === 'active' || subscription.status === 'trialing') {
+            mappedStatus = subscription.status === 'trialing' ? 'trialing' : 'active';
+            effectivePlan = activePlan;
+          } else if (subscription.status === 'past_due') {
+            mappedStatus = 'past_due';
+            effectivePlan = activePlan;
+          } else if (subscription.status === 'canceled' || subscription.status === 'unpaid' || subscription.status === 'incomplete_expired') {
+            mappedStatus = 'canceled';
+            effectivePlan = 'free';
+          }
+
+          if (userId) {
+            if (customerId) {
+              customerToUserMap.set(customerId, userId);
+              userToCustomerMap.set(userId, customerId);
+            }
+            await syncSubscriptionToFirestoreSafe({
+              userId,
+              plan: effectivePlan,
+              status: mappedStatus,
+              customerId: customerId || undefined,
+              subscriptionId: subscription.id,
+            });
+          }
           break;
         }
 
         case 'customer.subscription.deleted': {
           const subscription = event.data.object as Stripe.Subscription;
-          const customerId = subscription.customer as string;
-          console.log(`[Stripe Webhook] Subscription canceled for customer ${customerId}`);
+          const customerId = typeof subscription.customer === 'string' ? subscription.customer : '';
+          const userId = await resolveUserIdFromStripeCustomer(customerId, subscription.metadata?.userId);
+          if (userId) {
+            await syncSubscriptionToFirestoreSafe({
+              userId,
+              plan: 'free',
+              status: 'canceled',
+              customerId: customerId || undefined,
+              subscriptionId: subscription.id,
+            });
+          }
+          break;
+        }
+
+        case 'invoice.payment_failed': {
+          const stripeInvoice = event.data.object as Stripe.Invoice;
+          const customerId = typeof stripeInvoice.customer === 'string' ? stripeInvoice.customer : '';
+          const rawSub = (stripeInvoice as any).subscription ?? stripeInvoice.parent?.subscription_details?.subscription;
+          const subscriptionId = typeof rawSub === 'string' ? rawSub : undefined;
+          const userId = await resolveUserIdFromStripeCustomer(customerId);
+          if (userId) {
+            await syncSubscriptionToFirestoreSafe({
+              userId,
+              plan: 'free',
+              status: 'past_due',
+              customerId: customerId || undefined,
+              subscriptionId,
+            });
+          }
           break;
         }
 
         default:
-          console.log(`[Stripe Webhook] Unhandled event type ${event.type}`);
+          console.log(`[Stripe Webhook] Ignored unhandled event type ${event.type}`);
       }
 
       res.json({ received: true });
     } catch (handlerErr: any) {
+      processedWebhookEvents.delete(event.id);
       console.error('[Stripe Webhook] Handler error:', handlerErr);
-      res.status(500).json({ error: handlerErr.message });
+      res.status(500).json({ error: 'Erreur lors du traitement du webhook Stripe.' });
     }
   }
 );
@@ -758,9 +963,17 @@ app.post('/api/stripe/create-checkout-session', stripeRateLimiter, requireFireba
       client_reference_id: verifiedUserId,
       metadata: {
         userId: verifiedUserId,
-        planId: planId || 'start',
+        planId,
         interval,
         region,
+      },
+      subscription_data: {
+        metadata: {
+          userId: verifiedUserId,
+          planId,
+          interval,
+          region,
+        },
       },
       line_items: [
         {
@@ -800,9 +1013,9 @@ app.post('/api/stripe/create-checkout-session', stripeRateLimiter, requireFireba
 });
 
 // -------------------------------------------------------------
-// 4. CREATE CUSTOMER BILLING PORTAL SESSION
+// 4. CREATE CUSTOMER BILLING PORTAL SESSION (Strict Ownership / Anti-IDOR)
 // -------------------------------------------------------------
-app.post('/api/stripe/create-portal-session', stripeRateLimiter, requireFirebaseAuth, async (req: Request, res: Response): Promise<void> => {
+app.post('/api/stripe/create-portal-session', stripeRateLimiter, requireFirebaseAuth, async (req: AuthenticatedRegionRequest, res: Response): Promise<void> => {
   try {
     const { customerId, returnUrl } = req.body || {};
 
@@ -821,11 +1034,47 @@ app.post('/api/stripe/create-portal-session', stripeRateLimiter, requireFirebase
       return;
     }
 
+    const trimmedCustomerId = customerId.trim();
+    const verifiedUid = req.authUser!.uid;
+    const verifiedEmail = (req.authUser!.email || '').toLowerCase();
+    const isAdminActor =
+      verifiedEmail === PRIMARY_ADMIN_EMAIL.toLowerCase() ||
+      verifiedEmail === CANADA_ADMIN_EMAIL.toLowerCase();
+
+    if (!isAdminActor) {
+      let ownsCustomer = userToCustomerMap.get(verifiedUid) === trimmedCustomerId;
+      if (!ownsCustomer) {
+        const customer = await stripe.customers.retrieve(trimmedCustomerId);
+        if (!customer || customer.deleted) {
+          res.status(404).json({ error: 'Client Stripe introuvable.' });
+          return;
+        }
+        const activeCustomer = customer as Stripe.Customer;
+        if (activeCustomer.metadata?.userId === verifiedUid) {
+          ownsCustomer = true;
+        } else if (req.authUser!.emailVerified && activeCustomer.email && activeCustomer.email.toLowerCase() === verifiedEmail) {
+          ownsCustomer = true;
+        } else {
+          const subs = await stripe.subscriptions.list({ customer: trimmedCustomerId, limit: 5 });
+          if (subs.data.some((sub) => sub.metadata?.userId === verifiedUid)) {
+            ownsCustomer = true;
+          }
+        }
+      }
+
+      if (!ownsCustomer) {
+        res.status(403).json({ error: 'Accès refusé à ce portail client Stripe.' });
+        return;
+      }
+      customerToUserMap.set(trimmedCustomerId, verifiedUid);
+      userToCustomerMap.set(verifiedUid, trimmedCustomerId);
+    }
+
     const origin = getAppOrigin(req, returnUrl);
 
     // Requires Access Policy: Customer Portal (Write)
     const portalSession = await stripe.billingPortal.sessions.create({
-      customer: customerId.trim(),
+      customer: trimmedCustomerId,
       return_url: `${origin}/?screen=settings`,
     });
 
@@ -877,6 +1126,14 @@ app.post('/api/stripe/create-invoice-payment', stripeRateLimiter, requireFirebas
       return;
     }
 
+    const isZeroDecimal = normalizedCurrency === 'xof';
+    const unitAmount = isZeroDecimal ? Math.round(numericAmount) : Math.round(numericAmount * 100);
+    const minUnitAmount = isZeroDecimal ? 350 : 50;
+    if (unitAmount < minUnitAmount) {
+      res.status(400).json({ error: 'Montant inférieur au minimum Stripe autorisé.' });
+      return;
+    }
+
     const safeInvoiceId = invoiceId.trim();
     const safeClientName = clientName.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, 200);
 
@@ -900,11 +1157,11 @@ app.post('/api/stripe/create-invoice-payment', stripeRateLimiter, requireFirebas
     }
 
     const origin = getAppOrigin(req);
-    const amountInCents = Math.round(numericAmount * 100);
 
     // Requires Access Policy: Checkout Sessions (Write)
     const invoiceSessionParams: any = {
       mode: 'payment',
+      client_reference_id: req.authUser!.uid,
       customer_email: typeof clientEmail === 'string' && clientEmail.trim() ? clientEmail.trim() : undefined,
       metadata: {
         invoiceId: safeInvoiceId,
@@ -919,12 +1176,12 @@ app.post('/api/stripe/create-invoice-payment', stripeRateLimiter, requireFirebas
               name: `Règlement Facture ${safeInvoiceId}`,
               description: `Facture émise pour ${safeClientName}`,
             },
-            unit_amount: amountInCents,
+            unit_amount: unitAmount,
           },
           quantity: 1,
         },
       ],
-      success_url: `${origin}/?invoice_paid=true&invoiceId=${encodeURIComponent(safeInvoiceId)}`,
+      success_url: `${origin}/?invoice_paid=true&invoiceId=${encodeURIComponent(safeInvoiceId)}&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${origin}/?invoice_canceled=true&invoiceId=${encodeURIComponent(safeInvoiceId)}`,
     };
 
@@ -934,6 +1191,141 @@ app.post('/api/stripe/create-invoice-payment', stripeRateLimiter, requireFirebas
   } catch (err: any) {
     console.error('[Stripe Invoice Payment] Error:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// -------------------------------------------------------------
+// 5.1 SERVER-SIDE CHECKOUT SESSION VERIFICATION (Anti-Tampering & Replay Guard)
+// -------------------------------------------------------------
+app.post('/api/stripe/verify-checkout-session', stripeRateLimiter, requireFirebaseAuth, async (req: AuthenticatedRegionRequest, res: Response): Promise<void> => {
+  try {
+    if (!stripe) {
+      res.status(503).json({ verified: false, error: 'Stripe non configuré sur le serveur.' });
+      return;
+    }
+
+    const rawSessionId = req.body?.sessionId;
+    if (typeof rawSessionId !== 'string' || !/^cs_(test|live)_[A-Za-z0-9_]{8,200}$/.test(rawSessionId.trim())) {
+      res.status(400).json({ verified: false, error: 'Identifiant de session Stripe invalide.' });
+      return;
+    }
+    const sessionId = rawSessionId.trim();
+    const verifiedUid = req.authUser!.uid;
+    const verifiedEmail = (req.authUser!.email || '').toLowerCase();
+    const isAdminActor =
+      verifiedEmail === PRIMARY_ADMIN_EMAIL.toLowerCase() ||
+      verifiedEmail === CANADA_ADMIN_EMAIL.toLowerCase();
+
+    const session = await stripe.checkout.sessions.retrieve(sessionId, {
+      expand: ['subscription'],
+    });
+
+    const ownerUid = session.client_reference_id || session.metadata?.userId || '';
+    if (!isAdminActor && (!ownerUid || ownerUid !== verifiedUid)) {
+      res.status(403).json({ verified: false, error: 'Session Stripe non autorisée pour cet utilisateur.' });
+      return;
+    }
+
+    const isPaid = session.payment_status === 'paid' || session.payment_status === 'no_payment_required';
+    if (session.status !== 'complete' || !isPaid) {
+      res.status(402).json({
+        verified: false,
+        paymentStatus: session.payment_status,
+        sessionStatus: session.status,
+        error: 'Le paiement Stripe n’est pas encore confirmé.',
+      });
+      return;
+    }
+
+    const alreadyCredited = verifiedSessionClaims.has(session.id);
+    const customerId = typeof session.customer === 'string' ? session.customer : undefined;
+    const subscriptionId = typeof session.subscription === 'string'
+      ? session.subscription
+      : (session.subscription && typeof session.subscription === 'object' ? session.subscription.id : undefined);
+
+    if (ownerUid && customerId) {
+      customerToUserMap.set(customerId, ownerUid);
+      userToCustomerMap.set(ownerUid, customerId);
+    }
+
+    if (session.mode === 'subscription') {
+      const rawPlan = session.metadata?.planId;
+      const planId: 'start' | 'pro' | null = rawPlan === 'pro' ? 'pro' : (rawPlan === 'start' ? 'start' : null);
+      if (!planId) {
+        res.status(400).json({ verified: false, error: 'Forfait associé à la session Stripe introuvable.' });
+        return;
+      }
+
+      verifiedSessionClaims.set(session.id, {
+        uid: ownerUid || verifiedUid,
+        mode: 'subscription',
+        planId,
+        customerId,
+        subscriptionId,
+        processedAt: Date.now(),
+      });
+      pruneBoundedMap(verifiedSessionClaims, 5000, (v) => v.processedAt, WEBHOOK_EVENT_TTL_MS);
+
+      await syncSubscriptionToFirestoreSafe({
+        userId: ownerUid || verifiedUid,
+        plan: planId,
+        status: 'active',
+        customerId,
+        subscriptionId,
+        userEmail: session.customer_details?.email || session.customer_email || verifiedEmail || undefined,
+        sessionId: session.id,
+      });
+
+      res.json({
+        verified: true,
+        alreadyCredited,
+        mode: 'subscription',
+        planId,
+        customerId,
+        subscriptionId,
+        sessionId: session.id,
+        paymentStatus: session.payment_status,
+      });
+      return;
+    }
+
+    if (session.mode === 'payment') {
+      const invoiceId = session.metadata?.invoiceId;
+      const rawCurrency = (session.currency || 'cad').toLowerCase();
+      const isZeroDecimal = rawCurrency === 'xof';
+      const amountPaid = typeof session.amount_total === 'number'
+        ? (isZeroDecimal ? session.amount_total : Number((session.amount_total / 100).toFixed(2)))
+        : 0;
+
+      verifiedSessionClaims.set(session.id, {
+        uid: ownerUid || verifiedUid,
+        mode: 'payment',
+        invoiceId,
+        customerId,
+        amountPaid,
+        currency: rawCurrency.toUpperCase(),
+        processedAt: Date.now(),
+      });
+      pruneBoundedMap(verifiedSessionClaims, 5000, (v) => v.processedAt, WEBHOOK_EVENT_TTL_MS);
+
+      res.json({
+        verified: true,
+        alreadyCredited,
+        mode: 'payment',
+        invoiceId,
+        amountPaid,
+        currency: rawCurrency.toUpperCase(),
+        customerId,
+        sessionId: session.id,
+        paymentStatus: session.payment_status,
+      });
+      return;
+    }
+
+    res.status(400).json({ verified: false, error: 'Mode de session Stripe non pris en charge.' });
+  } catch (err: any) {
+    console.error('[Stripe Verify Session] Error:', err);
+    res.status(500).json({ verified: false, error: err?.message || 'Erreur lors de la vérification Stripe.' });
   }
 });
 

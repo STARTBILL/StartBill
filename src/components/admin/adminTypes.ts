@@ -108,7 +108,7 @@ export interface AdminBusiness {
   id: string;
   name: string;
   legalNumber?: string;
-  country: 'Canada' | 'Sénégal' | 'Côte d’Ivoire' | 'Haïti' | 'Cameroun' | 'RDC' | 'Autre';
+  country: 'Canada' | 'Sénégal' | 'Côte d’Ivoire' | 'Haïti' | 'Cameroun' | 'RDC' | 'Afrique' | 'Autre';
   currency: string;
   sector: string;
   size: '1-5' | '6-20' | '21-50' | '50+';
@@ -123,6 +123,7 @@ export interface AdminBusiness {
   openTickets: number;
   suspensionReason?: string;
   notes?: string;
+  isRealAccount?: boolean;
 }
 
 // Module 04: Users
@@ -131,6 +132,10 @@ export interface AdminUserAccount {
   fullName: string;
   email: string;
   role: RbacRole;
+  accountType?: 'admin' | 'client';
+  plan?: string;
+  region?: 'canada' | 'afrique' | 'haiti' | string;
+  phone?: string;
   businessName: string;
   country: string;
   status: 'active' | 'suspended' | 'pending';
@@ -139,6 +144,8 @@ export interface AdminUserAccount {
   createdAt: string;
   lastLoginAt: string;
   activeSessionsCount: number;
+  hasCompletedSetup?: boolean;
+  isRealAccount?: boolean;
 }
 
 // Module 05: Subscriptions & Pricing

@@ -30,7 +30,16 @@ export interface UserProfile {
   isSuperAdmin?: boolean;
   dismissedNotificationIds?: string[];
   readNotificationIds?: string[];
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  lastVerifiedStripeSessionId?: string;
   createdAt?: string;
+}
+
+export interface StripeBillingProof {
+  stripeSessionId?: string;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
 }
 
 interface AuthContextType {
@@ -54,7 +63,8 @@ interface AuthContextType {
   ) => Promise<UserProfile>;
   loginWithGoogle: (forceRedirect?: boolean) => Promise<UserProfile>;
   sendVerificationEmail: () => Promise<void>;
-  updateUserPlan: (newPlan: UserPlan) => Promise<void>;
+  refreshEmailVerification: () => Promise<boolean>;
+  updateUserPlan: (newPlan: UserPlan, stripeProof?: StripeBillingProof) => Promise<void>;
   signOutUser: () => Promise<void>;
   canAccess: (feature: FeatureKey, requiredPlan?: UserPlan) => boolean;
 }
@@ -71,6 +81,7 @@ const AuthContext = createContext<AuthContextType>({
   registerWithEmail: async () => { throw new Error('Not initialized'); },
   loginWithGoogle: async (_forceRedirect?: boolean) => { throw new Error('Not initialized'); },
   sendVerificationEmail: async () => {},
+  refreshEmailVerification: async () => false,
   updateUserPlan: async () => {},
   signOutUser: async () => {},
   canAccess: () => true,
@@ -122,6 +133,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               region: data.region || 'canada',
               isAnonymous: fbUser.isAnonymous,
               isSuperAdmin: isSuper,
+              stripeCustomerId: typeof data.stripeCustomerId === 'string' ? data.stripeCustomerId : undefined,
+              stripeSubscriptionId: typeof data.stripeSubscriptionId === 'string' ? data.stripeSubscriptionId : undefined,
+              lastVerifiedStripeSessionId: typeof data.lastVerifiedStripeSessionId === 'string' ? data.lastVerifiedStripeSessionId : undefined,
               dismissedNotificationIds: Array.isArray(data.dismissedNotificationIds) ? data.dismissedNotificationIds : [],
               readNotificationIds: Array.isArray(data.readNotificationIds) ? data.readNotificationIds : []
             });
@@ -181,8 +195,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let profileData: any = {};
     try {
       const snap = await getDoc(doc(db, 'users', fbUser.uid));
+      const nowIso = new Date().toISOString();
       if (snap.exists()) {
         profileData = snap.data();
+        await setDoc(doc(db, 'users', fbUser.uid), {
+          emailVerified: fbUser.emailVerified,
+          lastLoginAt: nowIso,
+          updatedAt: nowIso
+        }, { merge: true });
       } else {
         // Seed initial user document without self-elevating privileged DB role
         const inferredRegion = normalizedEmail.includes('afrique') ? 'afrique' : normalizedEmail.includes('haiti') ? 'haiti' : 'canada';
@@ -194,8 +214,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           plan: 'free',
           region: initialRegion,
           fullName: isSuper ? 'Ferline ZOGNI' : (fbUser.displayName || ''),
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
+          emailVerified: fbUser.emailVerified,
+          lastLoginAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso
         };
         await setDoc(doc(db, 'users', fbUser.uid), profileData, { merge: true });
       }
@@ -263,6 +285,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const effectivePlan: UserPlan = isSuper ? 'enterprise' : 'free';
 
     // Stockage immuable de la région et rôle de base non privilégié à l'inscription
+    const nowIso = new Date().toISOString();
     const userProfileData: any = {
       uid: fbUser.uid,
       email: normalizedEmail,
@@ -273,8 +296,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       phone: extra?.phone || '',
       region: chosenRegion,
       regionLocked: true, // Verrouillage strict de sécurité
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
+      emailVerified: fbUser.emailVerified,
+      lastLoginAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso
     };
 
     await setDoc(doc(db, 'users', fbUser.uid), userProfileData, { merge: true });
@@ -307,8 +332,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const snap = await getDoc(userDocRef);
 
+      const nowIso = new Date().toISOString();
       if (snap.exists()) {
         const data = snap.data();
+        await setDoc(userDocRef, {
+          emailVerified: fbUser.emailVerified,
+          lastLoginAt: nowIso,
+          updatedAt: nowIso
+        }, { merge: true });
         profile = {
           uid: fbUser.uid,
           email: fbUser.email,
@@ -331,8 +362,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           fullName: fbUser.displayName || (isSuper ? 'Super Administrateur StartBill' : ''),
           phone: fbUser.phoneNumber || '',
           region: 'canada',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
+          emailVerified: fbUser.emailVerified,
+          lastLoginAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso
         };
         await setDoc(userDocRef, initialProfile, { merge: true });
 
@@ -388,6 +421,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await signInWithRedirect(auth, googleProvider);
         return new Promise<UserProfile>(() => {});
       }
+      throw popupErr;
     }
   };
 
@@ -397,16 +431,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const updateUserPlan = async (newPlan: UserPlan) => {
+  const refreshEmailVerification = async (): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true);
+    const updatedUser = auth.currentUser;
+    setFirebaseUser(updatedUser);
+    setEmailVerifiedState(Boolean(updatedUser.emailVerified));
+    if (updatedUser.emailVerified && !updatedUser.isAnonymous) {
+      try {
+        await setDoc(doc(db, 'users', updatedUser.uid), {
+          emailVerified: true,
+          updatedAt: new Date().toISOString()
+        }, { merge: true });
+      } catch {}
+    }
+    return Boolean(updatedUser.emailVerified);
+  };
+
+  const updateUserPlan = async (newPlan: UserPlan, stripeProof?: StripeBillingProof) => {
     const safePlan: UserPlan =
       newPlan === 'start' || newPlan === 'pro' ? newPlan : 'free';
+    const isAdminActor = Boolean(user?.isSuperAdmin || isSuperAdminEmail(user?.email || firebaseUser?.email));
+    const hasValidStripeProof = Boolean(
+      stripeProof?.stripeSessionId && /^cs_(test|live)_[A-Za-z0-9_]{8,200}$/.test(stripeProof.stripeSessionId)
+    );
+
+    if ((safePlan === 'start' || safePlan === 'pro') && !isAdminActor && !hasValidStripeProof) {
+      throw new Error('Un paiement Stripe vérifié est requis pour activer ce forfait.');
+    }
 
     try {
       localStorage.setItem('startbill_user_plan', safePlan);
       localStorage.setItem('startbill_is_pro', safePlan === 'pro' ? 'true' : 'false');
     } catch {}
 
-    setUser(prev => prev ? { ...prev, plan: prev.isSuperAdmin ? 'enterprise' : safePlan } : null);
+    setUser(prev => prev ? {
+      ...prev,
+      plan: prev.isSuperAdmin ? 'enterprise' : safePlan,
+      ...(stripeProof?.stripeCustomerId ? { stripeCustomerId: stripeProof.stripeCustomerId } : {}),
+      ...(stripeProof?.stripeSubscriptionId ? { stripeSubscriptionId: stripeProof.stripeSubscriptionId } : {}),
+      ...(stripeProof?.stripeSessionId ? { lastVerifiedStripeSessionId: stripeProof.stripeSessionId } : {}),
+    } : null);
 
     const targetUid = firebaseUser?.uid;
     if (!targetUid) return;
@@ -415,6 +481,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const userDocRef = doc(db, 'users', targetUid);
       await setDoc(userDocRef, {
         plan: safePlan,
+        ...(stripeProof?.stripeCustomerId ? { stripeCustomerId: stripeProof.stripeCustomerId } : {}),
+        ...(stripeProof?.stripeSubscriptionId ? { stripeSubscriptionId: stripeProof.stripeSubscriptionId } : {}),
+        ...(stripeProof?.stripeSessionId ? { lastVerifiedStripeSessionId: stripeProof.stripeSessionId } : {}),
         updatedAt: new Date().toISOString()
       }, { merge: true });
 
@@ -424,7 +493,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         userId: targetUid,
         userEmail: user?.email || firebaseUser?.email || '',
         plan: safePlan,
-        status: 'active',
+        status: safePlan === 'free' ? 'canceled' : 'active',
+        ...(stripeProof?.stripeCustomerId ? { stripeCustomerId: stripeProof.stripeCustomerId } : {}),
+        ...(stripeProof?.stripeSubscriptionId ? { stripeSubscriptionId: stripeProof.stripeSubscriptionId } : {}),
+        ...(stripeProof?.stripeSessionId ? { lastVerifiedStripeSessionId: stripeProof.stripeSessionId } : {}),
         updatedAt: new Date().toISOString()
       }, { merge: true });
     } catch (error) {
@@ -445,7 +517,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const userPlan: UserPlan = user?.plan || 'free';
   const userRole: UserRole = user?.role || 'user';
   const isSuperAdmin: boolean = Boolean(user?.isSuperAdmin || isSuperAdminEmail(user?.email || firebaseUser?.email));
-  const emailVerified: boolean = Boolean(firebaseUser?.emailVerified);
+  const [emailVerifiedState, setEmailVerifiedState] = useState<boolean>(false);
+  useEffect(() => {
+    setEmailVerifiedState(Boolean(firebaseUser?.emailVerified));
+  }, [firebaseUser]);
+  const emailVerified: boolean = emailVerifiedState || Boolean(firebaseUser?.emailVerified);
 
   const canAccess = (feature: FeatureKey, requiredPlan?: UserPlan): boolean => {
     if (isSuperAdmin) return true;
@@ -465,6 +541,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       registerWithEmail,
       loginWithGoogle,
       sendVerificationEmail,
+      refreshEmailVerification,
       updateUserPlan,
       signOutUser,
       canAccess

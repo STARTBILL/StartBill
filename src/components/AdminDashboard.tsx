@@ -28,7 +28,17 @@ import { RbacPermissionsView } from './admin/modules/RbacPermissionsView';
 import { ComprehensiveModulesView } from './admin/modules/ComprehensiveModulesView';
 import { ScreenId, Invoice } from '../types';
 import { useAuth } from '../context/AuthContext';
-import { isSuperAdminEmail, SUPER_ADMIN_EMAIL } from '../lib/authSecurity';
+import { isSuperAdminEmail } from '../lib/authSecurity';
+import {
+  AdminUser,
+  subscribeAdminUsers,
+  subscribeAdminBusinesses,
+  getAllAdminUsers,
+  mapFirestoreUserToAdminAccount,
+  mapFirestoreUsersToAdminBusinesses,
+  computeLiveCeoMetrics,
+  updateAdminUser,
+} from '../lib/adminFirestore';
 import {
   getStripeConfig,
   verifyStripeAccessPolicies,
@@ -56,10 +66,26 @@ export default function AdminDashboard({
   triggerToast,
   invoices = [],
 }: AdminDashboardProps) {
-  const { user: authUser, firebaseUser, emailVerified, sendVerificationEmail } = useAuth();
+  const {
+    user: authUser,
+    firebaseUser,
+    emailVerified,
+    sendVerificationEmail,
+    refreshEmailVerification,
+  } = useAuth();
   const currentEmail = (authUser?.email || firebaseUser?.email || '').trim().toLowerCase();
   const isAuthorized = Boolean(firebaseUser && !firebaseUser.isAnonymous && isSuperAdminEmail(currentEmail));
   const [sendingVerification, setSendingVerification] = useState(false);
+  const [refreshingAuth, setRefreshingAuth] = useState(false);
+
+  // Real-time Firestore state for users & businesses
+  const [firestoreUsers, setFirestoreUsers] = useState<AdminUser[]>([]);
+  const [firestoreBusinesses, setFirestoreBusinesses] = useState<Record<string, any>[]>([]);
+  const [isLoadingUsers, setIsLoadingUsers] = useState<boolean>(true);
+  const [isUsersSynced, setIsUsersSynced] = useState<boolean>(false);
+  const [usersSyncError, setUsersSyncError] = useState<string | null>(null);
+  const [lastUsersSyncAt, setLastUsersSyncAt] = useState<string | null>(null);
+  const [syncRetryNonce, setSyncRetryNonce] = useState<number>(0);
 
   // Active module in the 24 modules list
   const [activeModule, setActiveModule] = useState<AdminModuleId>('ceo_dashboard');
@@ -74,6 +100,120 @@ export default function AdminDashboard({
   useEffect(() => {
     saveAdminStore(store);
   }, [store]);
+
+  // Real-time Firestore listener for all registered user accounts & businesses
+  useEffect(() => {
+    if (!isAuthorized || !firebaseUser || firebaseUser.isAnonymous) {
+      setIsLoadingUsers(false);
+      return;
+    }
+
+    setIsLoadingUsers(true);
+    setUsersSyncError(null);
+
+    const unsubUsers = subscribeAdminUsers(
+      (users) => {
+        setFirestoreUsers(users);
+        setIsLoadingUsers(false);
+        setIsUsersSynced(true);
+        setUsersSyncError(null);
+        setLastUsersSyncAt(
+          new Date().toLocaleTimeString('fr-CA', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        );
+      },
+      (errInfo) => {
+        setIsLoadingUsers(false);
+        setIsUsersSynced(false);
+        const msg = (errInfo?.error || '').toLowerCase();
+        if (msg.includes('permission') || msg.includes('insufficient')) {
+          setUsersSyncError(
+            !emailVerified
+              ? "Votre adresse courriel administrateur n'est pas encore vérifiée. Confirmez le lien reçu par courriel puis cliquez sur « Actualiser » pour afficher tous les comptes."
+              : "Accès refusé par les règles de sécurité. Vérifiez votre session administrateur et actualisez."
+          );
+        } else {
+          setUsersSyncError("Impossible de charger les comptes depuis la base de données pour le moment.");
+        }
+      }
+    );
+
+    const unsubBusinesses = subscribeAdminBusinesses(
+      (bizList) => {
+        setFirestoreBusinesses(bizList);
+      },
+      () => {
+        // Optional supplementary collection; users collection drives primary businesses list
+      }
+    );
+
+    return () => {
+      unsubUsers();
+      unsubBusinesses();
+    };
+  }, [isAuthorized, firebaseUser?.uid, emailVerified, syncRetryNonce]);
+
+  const handleRefreshUsers = async () => {
+    setIsLoadingUsers(true);
+    setUsersSyncError(null);
+    try {
+      await refreshEmailVerification();
+      const freshUsers = await getAllAdminUsers();
+      setFirestoreUsers(freshUsers);
+      setIsUsersSynced(true);
+      setLastUsersSyncAt(
+        new Date().toLocaleTimeString('fr-CA', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      );
+      setSyncRetryNonce(n => n + 1);
+      triggerToast(`${freshUsers.length} compte(s) synchronisé(s) depuis la base de données.`);
+    } catch (err: any) {
+      const msg = (err?.message || '').toLowerCase();
+      if (msg.includes('permission') || msg.includes('insufficient')) {
+        setUsersSyncError(
+          "Votre adresse courriel administrateur n'est pas encore vérifiée. Cliquez sur le lien reçu par courriel puis réessayez."
+        );
+      } else {
+        setUsersSyncError('Échec de la synchronisation avec la base de données.');
+      }
+    } finally {
+      setIsLoadingUsers(false);
+    }
+  };
+
+  const handleToggleUserStatus = async (account: AdminUserAccount) => {
+    const nextStatus = account.status === 'suspended' ? 'active' : 'suspended';
+    try {
+      await updateAdminUser({
+        uid: account.id,
+        email: account.email,
+        status: nextStatus,
+      });
+      triggerToast(
+        nextStatus === 'suspended'
+          ? `Compte ${account.email} suspendu.`
+          : `Compte ${account.email} réactivé.`
+      );
+    } catch {
+      triggerToast('Impossible de mettre à jour le statut de ce compte.');
+    }
+  };
+
+  const liveUsers: AdminUserAccount[] = React.useMemo(
+    () => firestoreUsers.map(mapFirestoreUserToAdminAccount),
+    [firestoreUsers]
+  );
+
+  const liveBusinesses: AdminBusiness[] = React.useMemo(
+    () => mapFirestoreUsersToAdminBusinesses(firestoreUsers, firestoreBusinesses),
+    [firestoreUsers, firestoreBusinesses]
+  );
+
+  const liveMetrics = React.useMemo(
+    () =>
+      isUsersSynced
+        ? computeLiveCeoMetrics(store.metrics, firestoreUsers, liveBusinesses)
+        : store.metrics,
+    [isUsersSynced, store.metrics, firestoreUsers, liveBusinesses]
+  );
 
   // Stripe & Policy Verification states (Module 06: Paiements STARTBILL)
   const [stripeConfig, setStripeConfig] = useState<StripeConfigResponse | null>(null);
@@ -163,7 +303,19 @@ export default function AdminDashboard({
     }));
   };
 
-  const handleUpdateBusiness = (id: string, updates: Partial<AdminBusiness>) => {
+  const handleUpdateBusiness = async (id: string, updates: Partial<AdminBusiness>) => {
+    if (id.startsWith('biz_') && updates.status) {
+      const uid = id.slice(4);
+      try {
+        await updateAdminUser({
+          uid,
+          status: updates.status === 'suspended' ? 'suspended' : 'active',
+        });
+      } catch {
+        triggerToast('Erreur lors de la mise à jour du statut en base de données.');
+      }
+      return;
+    }
     setStore(prev => ({
       ...prev,
       businesses: prev.businesses.map(b => (b.id === id ? { ...b, ...updates } : b)),
@@ -217,6 +369,8 @@ export default function AdminDashboard({
           onOpenProfile={() => setIsProfileModalOpen(true)}
           onSwitchToClientApp={() => setScreen('dashboard')}
           unreadAlertsCount={2}
+          isFirestoreSynced={isUsersSynced}
+          hasSyncError={Boolean(usersSyncError)}
         />
 
         {/* Scrollable Viewport */}
@@ -242,32 +396,58 @@ export default function AdminDashboard({
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={sendingVerification}
-                    onClick={async () => {
-                      setSendingVerification(true);
-                      try {
-                        await sendVerificationEmail();
-                        triggerToast('Lien de vérification envoyé à votre adresse courriel.');
-                      } catch (e: any) {
-                        triggerToast(e?.message || "Impossible d'envoyer le courriel de vérification.");
-                      } finally {
-                        setSendingVerification(false);
-                      }
-                    }}
-                    className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl shrink-0 cursor-pointer transition disabled:opacity-50"
-                  >
-                    {sendingVerification ? 'Envoi...' : 'Envoyer le lien'}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={refreshingAuth}
+                      onClick={async () => {
+                        setRefreshingAuth(true);
+                        try {
+                          const ok = await refreshEmailVerification();
+                          if (ok) {
+                            triggerToast('Courriel vérifié ! Synchronisation des comptes en cours...');
+                            setSyncRetryNonce(n => n + 1);
+                          } else {
+                            triggerToast("Courriel pas encore vérifié. Ouvrez le lien reçu dans votre boîte mail.");
+                          }
+                        } finally {
+                          setRefreshingAuth(false);
+                        }
+                      }}
+                      className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs rounded-xl cursor-pointer transition disabled:opacity-50"
+                    >
+                      {refreshingAuth ? 'Vérification...' : 'Actualiser'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sendingVerification}
+                      onClick={async () => {
+                        setSendingVerification(true);
+                        try {
+                          await sendVerificationEmail();
+                          triggerToast('Lien de vérification envoyé à votre adresse courriel.');
+                        } catch (e: any) {
+                          triggerToast(e?.message || "Impossible d'envoyer le courriel de vérification.");
+                        } finally {
+                          setSendingVerification(false);
+                        }
+                      }}
+                      className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl cursor-pointer transition disabled:opacity-50"
+                    >
+                      {sendingVerification ? 'Envoi...' : 'Envoyer le lien'}
+                    </button>
+                  </div>
                 </div>
               )}
           {/* Module 01: Tableau de bord CEO */}
           {activeModule === 'ceo_dashboard' && (
             <CeoDashboardView
-              metrics={store.metrics}
-              businesses={store.businesses}
+              metrics={liveMetrics}
+              businesses={liveBusinesses}
               foundingCandidates={store.foundingCandidates}
+              recentUsers={liveUsers}
+              isLoadingUsers={isLoadingUsers}
+              usersSyncError={usersSyncError}
               onNavigateToModule={setActiveModule}
               triggerToast={triggerToast}
             />
@@ -286,8 +466,11 @@ export default function AdminDashboard({
           {/* Module 03: Entreprises */}
           {activeModule === 'businesses' && (
             <BusinessesModule
-              businesses={store.businesses}
+              businesses={liveBusinesses}
               onUpdateBusiness={handleUpdateBusiness}
+              onRefresh={handleRefreshUsers}
+              isLoading={isLoadingUsers}
+              syncError={usersSyncError}
               triggerToast={triggerToast}
             />
           )}
@@ -438,7 +621,12 @@ export default function AdminDashboard({
             activeModule !== 'rbac_permissions' && (
               <ComprehensiveModulesView
                 activeModule={activeModule}
-                users={store.users}
+                users={liveUsers}
+                isLoadingUsers={isLoadingUsers}
+                usersSyncError={usersSyncError}
+                lastUsersSyncAt={lastUsersSyncAt}
+                onRefreshUsers={handleRefreshUsers}
+                onToggleUserStatus={handleToggleUserStatus}
                 plans={store.plans}
                 prospects={store.prospects}
                 markets={store.markets}
