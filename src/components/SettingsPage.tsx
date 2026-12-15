@@ -51,6 +51,7 @@ import { FEATURE_FLAGS } from '../config/featureFlags';
 import { auth, saveUserCompaniesToFirestore } from '../lib/firebase';
 import { isSafeImageSrc } from '../lib/inputSecurity';
 import { validateAndPrepareImageAsset } from '../lib/fileSecurity';
+import { checkFeatureAccess, normalizeUserPlan, UserPlan } from '../lib/planAccess';
 
 export type SupportedRegion = 'canada' | 'afrique' | 'haiti';
 
@@ -72,6 +73,8 @@ export interface SettingsPageProps {
   currentRegion: SupportedRegion;
   isPro: boolean;
   setIsPro: (val: boolean) => void;
+  effectivePlan?: 'free' | 'start' | 'pro';
+  onOpenUpgradeModal?: () => void;
   isLoading: boolean;
   setShowResetAllDataConfirm: (val: boolean) => void;
   triggerToast: (msg: string) => void;
@@ -252,6 +255,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   currentRegion,
   isPro,
   setIsPro,
+  effectivePlan,
+  onOpenUpgradeModal,
   isLoading,
   setShowResetAllDataConfirm,
   triggerToast,
@@ -267,10 +272,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 }) => {
   const { regionalSettings } = useRegionalContext();
   const { user: authUser, userPlan, isSuperAdmin, updateUserPlan } = useAuth();
+  const resolvedPlan: UserPlan = normalizeUserPlan(effectivePlan || userPlan || (isPro ? 'pro' : 'free'));
   const activePlan: 'free' | 'start' | 'pro' =
-    userPlan === 'pro' || userPlan === 'enterprise' || isPro
+    resolvedPlan === 'pro' || resolvedPlan === 'enterprise'
       ? 'pro'
-      : userPlan === 'start'
+      : resolvedPlan === 'start'
         ? 'start'
         : 'free';
 
@@ -711,9 +717,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <span>{tab.label}</span>
               {tab.id === 'subscription' && (
                 <span className={`text-[9px] px-1.5 py-0.2 rounded font-black uppercase ${
-                  isPro ? 'bg-emerald-400 text-emerald-950' : 'bg-amber-100 text-amber-800'
+                  activePlan === 'pro'
+                    ? 'bg-emerald-400 text-emerald-950'
+                    : activePlan === 'start'
+                      ? 'bg-blue-100 text-blue-800'
+                      : 'bg-amber-100 text-amber-800'
                 }`}>
-                  {isPro ? 'PRO' : 'Gratuit'}
+                  {activePlan === 'pro' ? 'PRO' : activePlan === 'start' ? 'START' : 'Gratuit'}
                 </span>
               )}
             </button>
@@ -2437,6 +2447,78 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
                   <div className="bg-indigo-600 h-full rounded-full" style={{ width: '100%' }} />
                 </div>
+              </div>
+            </div>
+
+            {/* Feature Access Matrix: Unlocked vs Grayed-Out Paid Features */}
+            <div className="pt-4 border-t border-slate-100 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-900">
+                    Fonctionnalités incluses &amp; options des forfaits payants
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Les fonctionnalités grisées sont débloquées automatiquement dès activation du forfait requis.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {[
+                  { key: 'invoice_unlimited', label: 'Factures illimitées', required: 'start' as const },
+                  { key: 'pdf', label: 'Téléchargement PDF conforme', required: 'start' as const },
+                  { key: 'mobile_money', label: 'Paiements en ligne Stripe & Interac', required: 'start' as const },
+                  { key: 'whatsapp', label: 'Rappels WhatsApp & SMS', required: 'start' as const },
+                  { key: 'fiscal_alerts', label: 'Alertes fiscales & seuils TPS/TVQ', required: 'pro' as const },
+                  { key: 'financial_analysis', label: 'Analyses financières & prévisions', required: 'pro' as const },
+                  { key: 'tax_prep', label: 'Préparation impôts Canada', required: 'pro' as const },
+                  { key: 'accounting_export', label: 'Exports comptables CSV & Excel', required: 'pro' as const },
+                  { key: 'ai_advisor', label: 'Conseiller financier IA & coaching', required: 'pro' as const },
+                  { key: 'custom_branding', label: 'Personnalisation logo & signature', required: 'pro' as const },
+                ].map((feat) => {
+                  const unlocked = checkFeatureAccess(resolvedPlan, feat.key, feat.required);
+                  return (
+                    <div
+                      key={feat.key}
+                      onClick={() => {
+                        if (!unlocked) {
+                          if (onOpenUpgradeModal) {
+                            onOpenUpgradeModal();
+                          } else {
+                            setScreen('pricing');
+                          }
+                        }
+                      }}
+                      className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-xs transition ${
+                        unlocked
+                          ? 'bg-emerald-50/50 border-emerald-200/80 text-slate-900'
+                          : 'bg-slate-100/75 border-dashed border-slate-200 text-slate-400 opacity-75 hover:opacity-100 cursor-pointer'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {unlocked ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        )}
+                        <span className={`font-bold truncate ${unlocked ? 'text-slate-900' : 'text-slate-500'}`}>
+                          {feat.label}
+                        </span>
+                      </div>
+                      <span
+                        className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full shrink-0 ${
+                          unlocked
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : feat.required === 'pro'
+                              ? 'bg-slate-200 text-slate-600'
+                              : 'bg-blue-50 text-blue-600 border border-blue-200'
+                        }`}
+                      >
+                        {unlocked ? 'Activé' : `Forfait ${feat.required === 'pro' ? 'Pro' : 'Start'}`}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>

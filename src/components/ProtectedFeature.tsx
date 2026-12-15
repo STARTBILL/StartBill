@@ -1,12 +1,12 @@
 import React from 'react';
 import { useAuth } from '../context/AuthContext';
-import { checkFeatureAccess, UserPlan, FeatureKey } from '../lib/planAccess';
+import { checkFeatureAccess, normalizeUserPlan, UserPlan, FeatureKey } from '../lib/planAccess';
 import UpgradePrompt from './UpgradePrompt';
 
 export interface ProtectedFeatureProps {
   plan?: UserPlan;
   feature?: FeatureKey | string;
-  currentPlan?: UserPlan;
+  currentPlan?: UserPlan | string;
   children: React.ReactNode;
   fallback?: React.ReactNode;
   onUpgradeClick?: () => void;
@@ -27,12 +27,15 @@ export const ProtectedFeature: React.FC<ProtectedFeatureProps> = ({
   let storedPlan: UserPlan | null = null;
   try {
     const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('startbill_user_plan') : null;
-    if (saved === 'free' || saved === 'start' || saved === 'pro' || saved === 'enterprise') {
-      storedPlan = saved;
+    if (saved) {
+      const normalized = normalizeUserPlan(saved);
+      if (normalized !== 'free' || saved.trim().toLowerCase() === 'free') {
+        storedPlan = normalized;
+      }
     }
   } catch {}
 
-  const activePlan: UserPlan = currentPlan || user?.plan || userPlan || storedPlan || 'free';
+  const activePlan: UserPlan = normalizeUserPlan(currentPlan || user?.plan || userPlan || storedPlan);
   const canAccess = checkFeatureAccess(activePlan, feature, plan);
 
   if (!canAccess) {

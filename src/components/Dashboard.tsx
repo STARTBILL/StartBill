@@ -39,6 +39,9 @@ import { Loader } from './ui/Loader';
 import { ErrorState } from './ui/ErrorState';
 import { Menu } from './ui/Menu';
 import { useRegional } from '../context/RegionalContext';
+import { useAuth } from '../context/AuthContext';
+import { checkFeatureAccess, normalizeUserPlan } from '../lib/planAccess';
+import { escapeCsvCell, sanitizeFilename } from '../lib/fileSecurity';
 
 interface DashboardProps {
   dbLoading: boolean;
@@ -68,6 +71,8 @@ interface DashboardProps {
   setSelectedInvoiceId: (id: string | null) => void;
   setIsPro: (isPro: boolean) => void;
   isPro: boolean;
+  effectivePlan?: 'free' | 'start' | 'pro';
+  onOpenUpgradeModal?: () => void;
   activeCompany?: any;
   onSelectCompany?: (comp: any) => void;
   companies?: any[];
@@ -101,12 +106,67 @@ export default function Dashboard({
   setSelectedInvoiceId,
   setIsPro,
   isPro,
+  effectivePlan,
+  onOpenUpgradeModal,
   activeCompany: propActiveCompany,
   onSelectCompany: propOnSelectCompany,
   companies: propCompanies
 }: DashboardProps) {
 
   const { region, regionalSettings, currencySymbol, formatPrice } = useRegional();
+  const { userPlan } = useAuth();
+  const resolvedPlan = normalizeUserPlan(effectivePlan || userPlan || (isPro ? 'pro' : 'free'));
+  const isProUnlocked = checkFeatureAccess(resolvedPlan, undefined, 'pro');
+
+  const handleTriggerUpgrade = () => {
+    triggerToast('Fonctionnalité réservée au forfait Pro.');
+    if (onOpenUpgradeModal) {
+      onOpenUpgradeModal();
+    } else {
+      setScreen('pricing');
+    }
+  };
+
+  const handleExportAccountingCsv = () => {
+    if (!isProUnlocked) {
+      handleTriggerUpgrade();
+      return;
+    }
+    const header = ['Type', 'ID', 'Date', 'Tiers', 'Statut', 'SousTotal', 'Taxes', 'Total'];
+    const invRows = (dbInvoices || []).map((inv: any) => [
+      'Facture',
+      inv.id || '',
+      inv.date || '',
+      inv.clientName || '',
+      inv.status || '',
+      Number(inv.subtotal || 0).toFixed(2),
+      (Number(inv.tps || 0) + Number(inv.tvq || 0)).toFixed(2),
+      Number(inv.total || 0).toFixed(2),
+    ]);
+    const expRows = (dbExpenses || []).map((exp: any) => [
+      'Dépense',
+      exp.id || '',
+      exp.date || '',
+      exp.provider || '',
+      exp.category || '',
+      Number(exp.amountHt || 0).toFixed(2),
+      (Number(exp.tps || 0) + Number(exp.tvq || 0)).toFixed(2),
+      Number(exp.total || 0).toFixed(2),
+    ]);
+    const csvLines = [header, ...invRows, ...expRows]
+      .map((row) => row.map((cell) => escapeCsvCell(String(cell))).join(','))
+      .join('\r\n');
+    const blob = new Blob(['\uFEFF' + csvLines], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = sanitizeFilename(`StartBill_Export_Comptable_${new Date().toISOString().split('T')[0]}.csv`, 'export_comptable.csv');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    triggerToast('Export comptable CSV téléchargé avec succès !');
+  };
 
   const [selectedChartRange, setSelectedChartRange] = useState('6 derniers mois');
   const [selectedAccount, setSelectedAccount] = useState('Tous les comptes');
@@ -920,10 +980,24 @@ export default function Dashboard({
           </div>
 
           <button 
-            onClick={() => setScreen('ai_advisor')}
-            className="text-center text-xs font-bold text-primary-600 hover:text-primary-700 hover:underline pt-2 cursor-pointer block w-full"
+            onClick={() => {
+              if (!isProUnlocked) {
+                handleTriggerUpgrade();
+                return;
+              }
+              setScreen('ai_advisor');
+            }}
+            className={`text-center text-xs font-bold pt-2 cursor-pointer flex items-center justify-center gap-1.5 w-full ${
+              isProUnlocked
+                ? 'text-primary-600 hover:text-primary-700 hover:underline'
+                : 'text-slate-400 hover:text-slate-600'
+            }`}
           >
-            Voir le Conseiller AI &gt;
+            {!isProUnlocked && <Lock className="w-3 h-3 text-slate-400" />}
+            <span>Voir le Conseiller AI &gt;</span>
+            {!isProUnlocked && (
+              <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 uppercase">PRO</span>
+            )}
           </button>
         </div>
 
@@ -990,26 +1064,62 @@ export default function Dashboard({
 
             {/* Button 4: Voir rapports */}
             <button 
-              onClick={() => setScreen('tax_prep')}
-              className="flex flex-col items-center justify-center p-3 sm:p-3.5 rounded-xl border border-secondary-200/80 hover:border-amber-300 bg-slate-50/80 hover:bg-white hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 group cursor-pointer gap-2 min-h-[95px]"
+              onClick={() => {
+                if (!isProUnlocked) {
+                  handleTriggerUpgrade();
+                  return;
+                }
+                setScreen('tax_prep');
+              }}
+              className={`relative flex flex-col items-center justify-center p-3 sm:p-3.5 rounded-xl border transition-all duration-200 group cursor-pointer gap-2 min-h-[95px] ${
+                isProUnlocked
+                  ? 'border-secondary-200/80 hover:border-amber-300 bg-slate-50/80 hover:bg-white hover:shadow-md hover:-translate-y-0.5'
+                  : 'border-dashed border-slate-200 bg-slate-100/70 opacity-75 hover:opacity-95'
+              }`}
             >
-              <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-amber-50 group-hover:bg-amber-600 text-amber-600 group-hover:text-white border border-amber-200/60 flex items-center justify-center transition-all duration-200 shadow-2xs group-hover:scale-105 group-hover:shadow-sm">
+              {!isProUnlocked && (
+                <span className="absolute top-1.5 right-1.5 inline-flex items-center gap-0.5 text-[8px] font-black px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase">
+                  <Lock className="w-2.5 h-2.5" /> PRO
+                </span>
+              )}
+              <div className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl border flex items-center justify-center transition-all duration-200 shadow-2xs shrink-0 ${
+                isProUnlocked
+                  ? 'bg-amber-50 group-hover:bg-amber-600 text-amber-600 group-hover:text-white border-amber-200/60 group-hover:scale-105 group-hover:shadow-sm'
+                  : 'bg-slate-200/70 text-slate-400 border-slate-200'
+              }`}>
                 <BarChart3 className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
               </div>
-              <span className="text-[11px] font-black text-secondary-800 group-hover:text-amber-700 leading-tight text-center">
+              <span className={`text-[11px] font-black leading-tight text-center ${
+                isProUnlocked ? 'text-secondary-800 group-hover:text-amber-700' : 'text-slate-500'
+              }`}>
                 Voir rapports
               </span>
             </button>
 
             {/* Button 5: Export comptable */}
             <button 
-              onClick={() => triggerToast('Export comptable prêt et téléchargé.')}
-              className="flex flex-row sm:flex-col lg:flex-row items-center justify-center p-3 sm:p-3.5 rounded-xl border border-secondary-200/80 hover:border-cyan-300 bg-slate-50/80 hover:bg-white hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 group cursor-pointer gap-2.5 min-h-[95px] col-span-2 sm:col-span-1 lg:col-span-2"
+              onClick={handleExportAccountingCsv}
+              className={`relative flex flex-row sm:flex-col lg:flex-row items-center justify-center p-3 sm:p-3.5 rounded-xl border transition-all duration-200 group cursor-pointer gap-2.5 min-h-[95px] col-span-2 sm:col-span-1 lg:col-span-2 ${
+                isProUnlocked
+                  ? 'border-secondary-200/80 hover:border-cyan-300 bg-slate-50/80 hover:bg-white hover:shadow-md hover:-translate-y-0.5'
+                  : 'border-dashed border-slate-200 bg-slate-100/70 opacity-75 hover:opacity-95'
+              }`}
             >
-              <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-cyan-50 group-hover:bg-cyan-600 text-cyan-600 group-hover:text-white border border-cyan-200/60 flex items-center justify-center transition-all duration-200 shadow-2xs group-hover:scale-105 group-hover:shadow-sm shrink-0">
+              {!isProUnlocked && (
+                <span className="absolute top-1.5 right-1.5 inline-flex items-center gap-0.5 text-[8px] font-black px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase">
+                  <Lock className="w-2.5 h-2.5" /> PRO
+                </span>
+              )}
+              <div className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl border flex items-center justify-center transition-all duration-200 shadow-2xs shrink-0 ${
+                isProUnlocked
+                  ? 'bg-cyan-50 group-hover:bg-cyan-600 text-cyan-600 group-hover:text-white border-cyan-200/60 group-hover:scale-105 group-hover:shadow-sm'
+                  : 'bg-slate-200/70 text-slate-400 border-slate-200'
+              }`}>
                 <Download className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
               </div>
-              <span className="text-[11px] font-black text-secondary-800 group-hover:text-cyan-700 leading-tight text-center">
+              <span className={`text-[11px] font-black leading-tight text-center ${
+                isProUnlocked ? 'text-secondary-800 group-hover:text-cyan-700' : 'text-slate-500'
+              }`}>
                 Export comptable
               </span>
             </button>

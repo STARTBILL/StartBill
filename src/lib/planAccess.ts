@@ -124,8 +124,35 @@ export const FEATURE_LABELS: Record<string, string> = {
   custom_branding: 'Personnalisation complète de la marque et du logo'
 };
 
-export function getRequiredPlan(feature?: FeatureKey | string, explicitPlan?: UserPlan): UserPlan {
-  if (explicitPlan) return explicitPlan;
+export function normalizeUserPlan(plan?: string | null): UserPlan {
+  if (!plan || typeof plan !== 'string') return 'free';
+  const normalized = plan.trim().toLowerCase();
+  if (normalized === 'start' || normalized === 'starter') return 'start';
+  if (
+    normalized === 'pro' ||
+    normalized === 'founding 100' ||
+    normalized === 'founding_100' ||
+    normalized === 'founding100' ||
+    normalized === 'growth'
+  ) {
+    return 'pro';
+  }
+  if (normalized === 'enterprise' || normalized === 'business') {
+    return 'enterprise';
+  }
+  return 'free';
+}
+
+export function isPaidPlan(plan?: string | null): boolean {
+  return normalizeUserPlan(plan) !== 'free';
+}
+
+export function getPlanLimits(plan?: string | null): PlanLimits {
+  return PLAN_LIMITS[normalizeUserPlan(plan)] || PLAN_LIMITS.free;
+}
+
+export function getRequiredPlan(feature?: FeatureKey | string, explicitPlan?: UserPlan | string): UserPlan {
+  if (explicitPlan) return normalizeUserPlan(explicitPlan);
   if (feature && feature in FEATURE_REQUIRED_PLANS) {
     return FEATURE_REQUIRED_PLANS[feature as FeatureKey];
   }
@@ -135,9 +162,9 @@ export function getRequiredPlan(feature?: FeatureKey | string, explicitPlan?: Us
 export function checkFeatureAccess(
   userPlan: UserPlan | string | null | undefined, 
   feature?: FeatureKey | string,
-  requiredPlan?: UserPlan
+  requiredPlan?: UserPlan | string
 ): boolean {
-  const currentPlan: UserPlan = (userPlan as UserPlan) || 'free';
+  const currentPlan: UserPlan = normalizeUserPlan(userPlan);
   const targetPlan: UserPlan = getRequiredPlan(feature as FeatureKey, requiredPlan);
 
   const currentLevel = PLAN_LEVELS[currentPlan] ?? 0;
@@ -203,7 +230,7 @@ export function canCreateInvoice(
   currentInvoiceCount: number,
   createdAt?: string | number | Date | null
 ): boolean {
-  const plan = (userPlan as UserPlan) || 'free';
+  const plan = normalizeUserPlan(userPlan);
   if (plan !== 'free') return true;
 
   // Free version has unlimited invoices for 5 days

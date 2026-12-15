@@ -13,7 +13,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db, googleProvider } from '../lib/firebase';
-import { UserPlan, UserRole, FeatureKey, checkFeatureAccess, PLAN_LIMITS } from '../lib/planAccess';
+import { UserPlan, UserRole, FeatureKey, checkFeatureAccess, normalizeUserPlan } from '../lib/planAccess';
 import { isSuperAdminEmail } from '../lib/authSecurity';
 import { isRegionEnabled, resolveActiveRegion } from '../config/featureFlags';
 
@@ -91,6 +91,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [adminPreviewPlan, setAdminPreviewPlan] = useState<UserPlan | null>(null);
 
   useEffect(() => {
     let unsubscribeDoc: (() => void) | null = null;
@@ -114,18 +115,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const userDocRef = doc(db, 'users', fbUser.uid);
 
         // Realtime listener for user profile doc in Firestore
-        unsubscribeDoc = onSnapshot(userDocRef, (snap) => {
+        unsubscribeDoc = onSnapshot(userDocRef, async (snap) => {
           if (snap.exists()) {
             const data = snap.data();
             const effectiveEmail = fbUser.email || data.email || null;
             const isSuper = isSuperAdminEmail(effectiveEmail);
             const userRole: UserRole = isSuper ? 'admin' : ((data.role as UserRole) || 'user');
-            const userPlan: UserPlan = isSuper ? 'enterprise' : ((data.plan as UserPlan) || 'free');
+            let resolvedPlan: UserPlan = normalizeUserPlan(data.plan);
+
+            // Fallback to active subscription doc if users/{uid}.plan is missing or still 'free'
+            if (!isSuper && resolvedPlan === 'free') {
+              try {
+                const subSnap = await getDoc(doc(db, 'subscriptions', `sub_${fbUser.uid}`));
+                if (subSnap.exists()) {
+                  const subData = subSnap.data();
+                  const subStatus = String(subData.status || '').toLowerCase();
+                  const subPlan = normalizeUserPlan(subData.plan);
+                  if ((subStatus === 'active' || subStatus === 'trialing') && subPlan !== 'free') {
+                    resolvedPlan = subPlan;
+                  }
+                }
+              } catch {}
+            }
+
+            const userPlanValue: UserPlan = isSuper
+              ? (adminPreviewPlan || 'enterprise')
+              : resolvedPlan;
 
             setUser({
               uid: fbUser.uid,
               email: effectiveEmail,
-              plan: userPlan,
+              plan: userPlanValue,
               role: userRole,
               fullName: data.fullName || (isSuper ? 'Super Administrateur StartBill' : fbUser.displayName || undefined),
               companyName: data.companyName || (isSuper ? 'StartBill HQ' : undefined),
@@ -133,6 +153,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               region: data.region || 'canada',
               isAnonymous: fbUser.isAnonymous,
               isSuperAdmin: isSuper,
+              createdAt: typeof data.createdAt === 'string' ? data.createdAt : undefined,
               stripeCustomerId: typeof data.stripeCustomerId === 'string' ? data.stripeCustomerId : undefined,
               stripeSubscriptionId: typeof data.stripeSubscriptionId === 'string' ? data.stripeSubscriptionId : undefined,
               lastVerifiedStripeSessionId: typeof data.lastVerifiedStripeSessionId === 'string' ? data.lastVerifiedStripeSessionId : undefined,
@@ -146,7 +167,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setUser({
               uid: fbUser.uid,
               email: effectiveEmail,
-              plan: isSuper ? 'enterprise' : 'free',
+              plan: isSuper ? (adminPreviewPlan || 'enterprise') : 'free',
               role: isSuper ? 'admin' : 'user',
               fullName: fbUser.displayName || (isSuper ? 'Super Administrateur StartBill' : undefined),
               isAnonymous: fbUser.isAnonymous,
@@ -161,7 +182,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUser({
             uid: fbUser.uid,
             email: effectiveEmail,
-            plan: isSuper ? 'enterprise' : 'free',
+            plan: isSuper ? (adminPreviewPlan || 'enterprise') : 'free',
             role: isSuper ? 'admin' : 'user',
             isAnonymous: fbUser.isAnonymous,
             isSuperAdmin: isSuper
@@ -228,12 +249,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const loadedProfile: UserProfile = {
       uid: fbUser.uid,
       email: fbUser.email,
-      plan: isSuper ? 'enterprise' : (profileData.plan || 'free'),
+      plan: isSuper ? (adminPreviewPlan || 'enterprise') : normalizeUserPlan(profileData.plan),
       role: isSuper ? 'admin' : (profileData.role || 'user'),
       fullName: profileData.fullName || fbUser.displayName || undefined,
       companyName: profileData.companyName,
       phone: profileData.phone,
       region: resolveActiveRegion(profileData.region),
+      createdAt: typeof profileData.createdAt === 'string' ? profileData.createdAt : undefined,
       isSuperAdmin: isSuper
     };
     setUser(loadedProfile);
@@ -343,12 +365,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         profile = {
           uid: fbUser.uid,
           email: fbUser.email,
-          plan: isSuper ? 'enterprise' : ((data.plan as UserPlan) || 'free'),
+          plan: isSuper ? (adminPreviewPlan || 'enterprise') : normalizeUserPlan(data.plan),
           role: isSuper ? 'admin' : ((data.role as UserRole) || 'user'),
           fullName: data.fullName || fbUser.displayName || (isSuper ? 'Super Administrateur StartBill' : undefined),
           companyName: data.companyName || (isSuper ? 'StartBill HQ' : undefined),
           phone: data.phone || fbUser.phoneNumber || undefined,
           region: data.region || 'canada',
+          createdAt: typeof data.createdAt === 'string' ? data.createdAt : undefined,
           isAnonymous: fbUser.isAnonymous,
           isSuperAdmin: isSuper
         };
@@ -450,25 +473,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateUserPlan = async (newPlan: UserPlan, stripeProof?: StripeBillingProof) => {
-    const safePlan: UserPlan =
-      newPlan === 'start' || newPlan === 'pro' ? newPlan : 'free';
+    const safePlan: UserPlan = normalizeUserPlan(newPlan);
     const isAdminActor = Boolean(user?.isSuperAdmin || isSuperAdminEmail(user?.email || firebaseUser?.email));
     const hasValidStripeProof = Boolean(
       stripeProof?.stripeSessionId && /^cs_(test|live)_[A-Za-z0-9_]{8,200}$/.test(stripeProof.stripeSessionId)
     );
 
-    if ((safePlan === 'start' || safePlan === 'pro') && !isAdminActor && !hasValidStripeProof) {
+    if ((safePlan === 'start' || safePlan === 'pro' || safePlan === 'enterprise') && !isAdminActor && !hasValidStripeProof) {
       throw new Error('Un paiement Stripe vérifié est requis pour activer ce forfait.');
+    }
+
+    if (isAdminActor) {
+      setAdminPreviewPlan(safePlan === 'enterprise' ? null : safePlan);
     }
 
     try {
       localStorage.setItem('startbill_user_plan', safePlan);
-      localStorage.setItem('startbill_is_pro', safePlan === 'pro' ? 'true' : 'false');
+      localStorage.setItem('startbill_is_pro', safePlan === 'pro' || safePlan === 'enterprise' ? 'true' : 'false');
     } catch {}
 
     setUser(prev => prev ? {
       ...prev,
-      plan: prev.isSuperAdmin ? 'enterprise' : safePlan,
+      plan: safePlan,
       ...(stripeProof?.stripeCustomerId ? { stripeCustomerId: stripeProof.stripeCustomerId } : {}),
       ...(stripeProof?.stripeSubscriptionId ? { stripeSubscriptionId: stripeProof.stripeSubscriptionId } : {}),
       ...(stripeProof?.stripeSessionId ? { lastVerifiedStripeSessionId: stripeProof.stripeSessionId } : {}),
@@ -506,6 +532,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOutUser = async () => {
     await signOut(auth);
+    setAdminPreviewPlan(null);
     try {
       localStorage.removeItem('startbill_active_user');
       localStorage.removeItem('startbill_user_plan');
@@ -514,7 +541,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(null);
   };
 
-  const userPlan: UserPlan = user?.plan || 'free';
+  const userPlan: UserPlan = isSuperAdminEmail(user?.email || firebaseUser?.email)
+    ? (adminPreviewPlan || normalizeUserPlan(user?.plan) || 'enterprise')
+    : normalizeUserPlan(user?.plan);
   const userRole: UserRole = user?.role || 'user';
   const isSuperAdmin: boolean = Boolean(user?.isSuperAdmin || isSuperAdminEmail(user?.email || firebaseUser?.email));
   const [emailVerifiedState, setEmailVerifiedState] = useState<boolean>(false);
@@ -524,7 +553,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const emailVerified: boolean = emailVerifiedState || Boolean(firebaseUser?.emailVerified);
 
   const canAccess = (feature: FeatureKey, requiredPlan?: UserPlan): boolean => {
-    if (isSuperAdmin) return true;
+    if (isSuperAdmin && !adminPreviewPlan) return true;
     return checkFeatureAccess(userPlan, feature, requiredPlan);
   };
 

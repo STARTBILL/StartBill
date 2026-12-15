@@ -53,7 +53,8 @@ import {
   Package,
   Bike,
   Scale,
-  Smartphone
+  Smartphone,
+  Calculator
 } from 'lucide-react';
 import { Invoice, Expense, Client, ScreenId, InvoiceStatus, ProductItem, CompanyProfile } from '../types';
 import { DEFAULT_COMPANIES } from '../data/defaultCompanies';
@@ -80,7 +81,7 @@ import AdminDashboard from './AdminDashboard';
 import SettingsPage from './SettingsPage';
 import LegalPage from './LegalPage';
 import SessionLockModal from './SessionLockModal';
-import { canCreateInvoice, checkFeatureAccess } from '../lib/planAccess';
+import { canCreateInvoice, checkFeatureAccess, normalizeUserPlan, getFreeTrialInfo, UserPlan } from '../lib/planAccess';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { REGIONS } from '../data/regions';
 import { downloadInvoicePdf, generateInvoicePdfFile, triggerBlobDownload, stripEmojis } from '../lib/pdfGenerator';
@@ -297,25 +298,31 @@ export default function DeviceSimulator({
 
   const { user: authUser, firebaseUser, signOutUser, isSuperAdmin, userPlan, userRole, canAccess, loginWithEmail, updateUserPlan } = useAuth();
 
+  const normalizedAuthPlan = userPlan ? normalizeUserPlan(userPlan) : null;
+
   useEffect(() => {
-    if (userPlan === 'pro' || userPlan === 'enterprise') {
+    if (normalizedAuthPlan === 'pro' || normalizedAuthPlan === 'enterprise') {
       setLocalPlan('pro');
       setIsPro(true);
-    } else if (userPlan === 'start') {
+    } else if (normalizedAuthPlan === 'start') {
       setLocalPlan('start');
       setIsPro(false);
     } else if (authUser) {
       setLocalPlan('free');
       setIsPro(false);
     }
-  }, [userPlan, authUser]);
+  }, [normalizedAuthPlan, authUser]);
+
+  const resolvedPlan: UserPlan = authUser
+    ? normalizeUserPlan(userPlan)
+    : normalizeUserPlan(localPlan);
 
   const effectivePlan: 'free' | 'start' | 'pro' =
-    userPlan === 'pro' || userPlan === 'enterprise'
+    resolvedPlan === 'pro' || resolvedPlan === 'enterprise'
       ? 'pro'
-      : userPlan === 'start'
+      : resolvedPlan === 'start'
         ? 'start'
-        : localPlan;
+        : 'free';
 
   const processedStripeSessionRef = useRef<string | null>(null);
 
@@ -1316,10 +1323,12 @@ export default function DeviceSimulator({
               { id: 'expenses' as ScreenId, label: 'Dépenses', sublabel: 'Gestion des dépenses', icon: CreditCard, isPublic: false },
               { id: 'reports' as ScreenId, label: 'Rapports & Analyses', sublabel: 'Rapports détaillés', icon: BarChart3, isPublic: false, requiredPlan: 'pro' as const },
               { id: 'financial_health' as ScreenId, label: 'Santé financière', sublabel: 'Score et analyse', icon: TrendingUp, isPublic: false, requiredPlan: 'pro' as const },
+              { id: 'financial_alerts' as ScreenId, label: 'Alertes fiscales', sublabel: 'Seuils & obligations', icon: AlertTriangle, isPublic: false, requiredPlan: 'pro' as const },
+              { id: 'tax_prep' as ScreenId, label: 'Préparation impôts', sublabel: 'Déclarations TPS/TVQ', icon: Calculator, isPublic: false, requiredPlan: 'pro' as const },
               { id: 'ai_advisor' as ScreenId, label: 'Conseiller AI', sublabel: 'Assistant intelligent', icon: Sparkles, isPublic: false, requiredPlan: 'pro' as const },
               { id: 'settings' as ScreenId, label: 'Paramètres', sublabel: 'Configuration générale', icon: Settings, isPublic: false },
               { id: 'legal' as ScreenId, label: 'Centre Juridique & RGPD', sublabel: '14 documents & Lois', icon: Scale, isPublic: false },
-              { id: 'pricing' as ScreenId, label: 'Forfaits & Tarifs', sublabel: 'Gestion abonnement', icon: Zap, isPublic: false, badge: userPlan ? userPlan.toUpperCase() : 'PLAN' },
+              { id: 'pricing' as ScreenId, label: 'Forfaits & Tarifs', sublabel: 'Gestion abonnement', icon: Zap, isPublic: false, badge: effectivePlan === 'free' ? 'GRATUIT' : effectivePlan.toUpperCase() },
               ...(isSuperAdminUser ? [
                 { id: 'admin' as ScreenId, label: 'Administration', sublabel: 'CEO Command Center', icon: ShieldCheck, isPublic: false, badge: 'ADMIN' }
               ] : [])
@@ -1327,14 +1336,13 @@ export default function DeviceSimulator({
               const Icon = item.icon;
               const isLockedByPlan = Boolean(
                 item.requiredPlan &&
-                !isSuperAdminUser &&
-                !checkFeatureAccess(effectivePlan, undefined, item.requiredPlan)
+                !checkFeatureAccess(resolvedPlan, undefined, item.requiredPlan)
               );
               const isSelected = !isLockedByPlan && (
                 currentScreen === item.id || 
                 (item.id === 'invoices' && (currentScreen === 'invoice_detail' || currentScreen === 'payments')) ||
                 (item.id === 'expenses' && (currentScreen === 'expense_detail' || currentScreen === 'add_expense')) ||
-                (item.id === 'financial_health' && ['financial_alerts', 'financial_trends', 'financial_forecasts', 'financial_history'].includes(currentScreen))
+                (item.id === 'financial_health' && ['financial_trends', 'financial_forecasts', 'financial_history'].includes(currentScreen))
               );
 
               return (
@@ -1872,7 +1880,9 @@ export default function DeviceSimulator({
             dbExpenses={activeExpensesList}
             setSelectedInvoiceId={setSelectedInvoiceId}
             setIsPro={setIsPro}
-            isPro={isPro}
+            isPro={effectivePlan === 'pro'}
+            effectivePlan={effectivePlan}
+            onOpenUpgradeModal={() => setShowProUpgradeModal(true)}
             activeCompany={activeCompany}
             onSelectCompany={handleSelectCompany}
             companies={companies}
@@ -1917,6 +1927,8 @@ export default function DeviceSimulator({
             selectedInvoiceId={selectedInvoiceId}
             setSelectedInvoiceId={setSelectedInvoiceId}
             currentScreen={currentScreen}
+            effectivePlan={effectivePlan}
+            onOpenUpgradeModal={() => setShowProUpgradeModal(true)}
           />
         )}
 
@@ -2179,84 +2191,133 @@ export default function DeviceSimulator({
 
             {/* ACTION ROW BUTTONS (PDF, EMAIL, WHATSAPP, EDIT, DUPLICATE, DELETE) */}
             <div className="space-y-3 no-print">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {/* 1. Télécharger PDF */}
-                <button
-                  type="button"
-                  onClick={() => handleDownloadPdf(selectedInvoice.id)}
-                  className="bg-slate-900 hover:bg-slate-800 text-white text-xs py-2.5 px-3 rounded-xl font-bold flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" /> PDF
-                </button>
+            {(() => {
+              const trialInfo = getFreeTrialInfo(authUser?.createdAt);
+              const canDownloadPdf = checkFeatureAccess(resolvedPlan, 'pdf') || trialInfo.isActive;
+              const canUseWhatsappOrSms = checkFeatureAccess(resolvedPlan, 'whatsapp');
 
-                {/* 2. Envoyer par Courriel */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const activeClients = activeClientsList;
-                    const clientObj = activeClients.find(c => c.name === selectedInvoice.clientName);
-                    const invoiceUrl = `${window.location.origin}/?invoice=${encodeURIComponent(selectedInvoice.id)}`;
-                    const recipient = clientObj?.email || '';
-                    setEmailRecipient(recipient);
-                    setEmailSubject(`Facture #${selectedInvoice.id} - ${selectedInvoice.clientName}`);
-                    setEmailMessage(
-                      `Bonjour ${selectedInvoice.clientName},\n\nVeuillez trouver ci-joint le PDF de votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD.\nDate d'échéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nMerci de votre confiance,\n${companyName || 'StartBill'}`
-                    );
-                    setWhatsappRecipient(clientObj?.phone || '');
-                    setWhatsappMessage(
-                      `Bonjour ${selectedInvoice.clientName},\n\nVoici votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD émise par ${companyName || 'StartBill'}.\nÉchéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nConsultez votre facture en ligne : ${invoiceUrl}\n\nMerci de procéder au règlement.`
-                    );
-                    setSendChannel('email');
-                    setShowEmailModal(true);
-                  }}
-                  className="bg-blue-600 hover:bg-blue-700 text-white text-xs py-2.5 px-3 rounded-xl font-bold flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
-                >
-                  <Mail className="w-3.5 h-3.5" /> Courriel
-                </button>
+              return (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {/* 1. Télécharger PDF */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!canDownloadPdf) {
+                          triggerToast('Export PDF réservé au forfait Start ou Pro.');
+                          setShowProUpgradeModal(true);
+                          return;
+                        }
+                        handleDownloadPdf(selectedInvoice.id);
+                      }}
+                      className={`text-xs py-2.5 px-3 rounded-xl font-bold flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer ${
+                        canDownloadPdf
+                          ? 'bg-slate-900 hover:bg-slate-800 text-white'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-400 border border-slate-200'
+                      }`}
+                    >
+                      {canDownloadPdf ? <Download className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-slate-400" />}
+                      <span>PDF</span>
+                      {!canDownloadPdf && (
+                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase">Start</span>
+                      )}
+                    </button>
 
-                {/* 3. Envoyer par WhatsApp */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const activeClients = activeClientsList;
-                    const clientObj = activeClients.find(c => c.name === selectedInvoice.clientName);
-                    const invoiceUrl = `${window.location.origin}/?invoice=${encodeURIComponent(selectedInvoice.id)}`;
-                    setWhatsappRecipient(clientObj?.phone || '');
-                    setWhatsappMessage(
-                      `Bonjour ${selectedInvoice.clientName},\n\nVoici votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD émise par ${companyName || 'StartBill'}.\nÉchéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nConsultez votre facture en ligne : ${invoiceUrl}\n\nMerci de procéder au règlement.`
-                    );
-                    setEmailRecipient(clientObj?.email || '');
-                    setEmailSubject(`Facture #${selectedInvoice.id} - ${selectedInvoice.clientName}`);
-                    setEmailMessage(
-                      `Bonjour ${selectedInvoice.clientName},\n\nVeuillez trouver ci-joint le PDF de votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD.\nDate d'échéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nMerci de votre confiance,\n${companyName || 'StartBill'}`
-                    );
-                    setSendChannel('whatsapp');
-                    setShowEmailModal(true);
-                  }}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs py-2.5 px-3 rounded-xl font-bold flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
-                >
-                  <MessageSquare className="w-3.5 h-3.5" /> WhatsApp
-                </button>
+                    {/* 2. Envoyer par Courriel */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const activeClients = activeClientsList;
+                        const clientObj = activeClients.find(c => c.name === selectedInvoice.clientName);
+                        const invoiceUrl = `${window.location.origin}/?invoice=${encodeURIComponent(selectedInvoice.id)}`;
+                        const recipient = clientObj?.email || '';
+                        setEmailRecipient(recipient);
+                        setEmailSubject(`Facture #${selectedInvoice.id} - ${selectedInvoice.clientName}`);
+                        setEmailMessage(
+                          `Bonjour ${selectedInvoice.clientName},\n\nVeuillez trouver ci-joint le PDF de votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD.\nDate d'échéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nMerci de votre confiance,\n${companyName || 'StartBill'}`
+                        );
+                        setWhatsappRecipient(clientObj?.phone || '');
+                        setWhatsappMessage(
+                          `Bonjour ${selectedInvoice.clientName},\n\nVoici votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD émise par ${companyName || 'StartBill'}.\nÉchéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nConsultez votre facture en ligne : ${invoiceUrl}\n\nMerci de procéder au règlement.`
+                        );
+                        setSendChannel('email');
+                        setShowEmailModal(true);
+                      }}
+                      className="bg-blue-600 hover:bg-blue-700 text-white text-xs py-2.5 px-3 rounded-xl font-bold flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
+                    >
+                      <Mail className="w-3.5 h-3.5" /> Courriel
+                    </button>
 
-                {/* 4. Envoyer par SMS */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const activeClients = activeClientsList;
-                    const clientObj = activeClients.find(c => c.name === selectedInvoice.clientName);
-                    const invoiceUrl = `${window.location.origin}/?invoice=${encodeURIComponent(selectedInvoice.id)}`;
-                    setWhatsappRecipient(clientObj?.phone || '');
-                    setWhatsappMessage(
-                      `Bonjour ${selectedInvoice.clientName}, voici le lien de votre facture #${selectedInvoice.id} (${selectedInvoice.total} $ CAD) : ${invoiceUrl} (Échéance : ${selectedInvoice.dueDate || selectedInvoice.date}).`
-                    );
-                    setSendChannel('sms');
-                    setShowEmailModal(true);
-                  }}
-                  className="bg-purple-600 hover:bg-purple-700 text-white text-xs py-2.5 px-3 rounded-xl font-bold flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer"
-                >
-                  <Smartphone className="w-3.5 h-3.5" /> SMS
-                </button>
-              </div>
+                    {/* 3. Envoyer par WhatsApp */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!canUseWhatsappOrSms) {
+                          triggerToast('Envoi WhatsApp réservé au forfait Start ou Pro.');
+                          setShowProUpgradeModal(true);
+                          return;
+                        }
+                        const activeClients = activeClientsList;
+                        const clientObj = activeClients.find(c => c.name === selectedInvoice.clientName);
+                        const invoiceUrl = `${window.location.origin}/?invoice=${encodeURIComponent(selectedInvoice.id)}`;
+                        setWhatsappRecipient(clientObj?.phone || '');
+                        setWhatsappMessage(
+                          `Bonjour ${selectedInvoice.clientName},\n\nVoici votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD émise par ${companyName || 'StartBill'}.\nÉchéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nConsultez votre facture en ligne : ${invoiceUrl}\n\nMerci de procéder au règlement.`
+                        );
+                        setEmailRecipient(clientObj?.email || '');
+                        setEmailSubject(`Facture #${selectedInvoice.id} - ${selectedInvoice.clientName}`);
+                        setEmailMessage(
+                          `Bonjour ${selectedInvoice.clientName},\n\nVeuillez trouver ci-joint le PDF de votre facture #${selectedInvoice.id} d'un montant de ${selectedInvoice.total} $ CAD.\nDate d'échéance : ${selectedInvoice.dueDate || selectedInvoice.date}.\n\nMerci de votre confiance,\n${companyName || 'StartBill'}`
+                        );
+                        setSendChannel('whatsapp');
+                        setShowEmailModal(true);
+                      }}
+                      className={`text-xs py-2.5 px-3 rounded-xl font-bold flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer ${
+                        canUseWhatsappOrSms
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-400 border border-slate-200'
+                      }`}
+                    >
+                      {canUseWhatsappOrSms ? <MessageSquare className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-slate-400" />}
+                      <span>WhatsApp</span>
+                      {!canUseWhatsappOrSms && (
+                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase">Start</span>
+                      )}
+                    </button>
+
+                    {/* 4. Envoyer par SMS */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!canUseWhatsappOrSms) {
+                          triggerToast('Envoi SMS réservé au forfait Start ou Pro.');
+                          setShowProUpgradeModal(true);
+                          return;
+                        }
+                        const activeClients = activeClientsList;
+                        const clientObj = activeClients.find(c => c.name === selectedInvoice.clientName);
+                        const invoiceUrl = `${window.location.origin}/?invoice=${encodeURIComponent(selectedInvoice.id)}`;
+                        setWhatsappRecipient(clientObj?.phone || '');
+                        setWhatsappMessage(
+                          `Bonjour ${selectedInvoice.clientName}, voici le lien de votre facture #${selectedInvoice.id} (${selectedInvoice.total} $ CAD) : ${invoiceUrl} (Échéance : ${selectedInvoice.dueDate || selectedInvoice.date}).`
+                        );
+                        setSendChannel('sms');
+                        setShowEmailModal(true);
+                      }}
+                      className={`text-xs py-2.5 px-3 rounded-xl font-bold flex items-center justify-center gap-1.5 transition shadow-sm cursor-pointer ${
+                        canUseWhatsappOrSms
+                          ? 'bg-purple-600 hover:bg-purple-700 text-white'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-400 border border-slate-200'
+                      }`}
+                    >
+                      {canUseWhatsappOrSms ? <Smartphone className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-slate-400" />}
+                      <span>SMS</span>
+                      {!canUseWhatsappOrSms && (
+                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase">Start</span>
+                      )}
+                    </button>
+                  </div>
+              );
+            })()}
 
               <div className="grid grid-cols-3 gap-2">
                 {/* 3. Modifier la facture (opens creation form with preset variables) */}
@@ -2648,7 +2709,7 @@ export default function DeviceSimulator({
           <ProtectedFeature
             plan="pro"
             feature="financial_analysis"
-            currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+            currentPlan={resolvedPlan}
             onUpgradeClick={() => setShowProUpgradeModal(true)}
           >
             <DetailedAnalysisPage
@@ -2672,7 +2733,7 @@ export default function DeviceSimulator({
           <ProtectedFeature
             plan="pro"
             feature="ai_advisor"
-            currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+            currentPlan={resolvedPlan}
             onUpgradeClick={() => setShowProUpgradeModal(true)}
           >
             <AiAdvisorPage
@@ -2695,7 +2756,7 @@ export default function DeviceSimulator({
             <ProtectedFeature
               plan="pro"
               feature="fiscal_alerts"
-              currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+              currentPlan={resolvedPlan}
               onUpgradeClick={() => setShowProUpgradeModal(true)}
             >
               <FinancialAlertsPage
@@ -2719,7 +2780,7 @@ export default function DeviceSimulator({
             <ProtectedFeature
               plan="pro"
               feature="financial_analysis"
-              currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+              currentPlan={resolvedPlan}
               onUpgradeClick={() => setShowProUpgradeModal(true)}
             >
               <FinancialTrendsPage
@@ -2738,7 +2799,7 @@ export default function DeviceSimulator({
             <ProtectedFeature
               plan="pro"
               feature="financial_analysis"
-              currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+              currentPlan={resolvedPlan}
               onUpgradeClick={() => setShowProUpgradeModal(true)}
             >
               <FinancialForecastsPage
@@ -2762,7 +2823,7 @@ export default function DeviceSimulator({
             <ProtectedFeature
               plan="pro"
               feature="financial_analysis"
-              currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+              currentPlan={resolvedPlan}
               onUpgradeClick={() => setShowProUpgradeModal(true)}
             >
               <FinancialHistoryPage
@@ -2900,102 +2961,116 @@ export default function DeviceSimulator({
         {/* SCREEN 8: RÉSUMÉ MENSUEL */}
         {/* ======================================= */}
         {currentScreen === 'monthly_summary' && (
-          <div className="flex-1 flex flex-col overflow-y-auto px-4 py-3 pb-20">
-            <h1 className="text-[18px] font-bold text-slate-900 mb-2">Résumé mensuel</h1>
+          <ProtectedFeature
+            plan="pro"
+            feature="financial_analysis"
+            currentPlan={resolvedPlan}
+            onUpgradeClick={() => setShowProUpgradeModal(true)}
+          >
+            <div className="flex-1 flex flex-col overflow-y-auto px-4 py-3 pb-20">
+              <h1 className="text-[18px] font-bold text-slate-900 mb-2">Résumé mensuel</h1>
 
-            <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between text-xs font-medium text-slate-700 shadow-sm mb-4">
-              <span>Mai 2026</span>
-              <ChevronDown className="w-3 h-3 text-slate-400" />
+              <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between text-xs font-medium text-slate-700 shadow-sm mb-4">
+                <span>Mai 2026</span>
+                <ChevronDown className="w-3 h-3 text-slate-400" />
+              </div>
+
+              {/* Summary Numbers */}
+              <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-sm space-y-3 mb-4">
+                <div className="flex justify-between text-xs">
+                  <span className="text-slate-500">Revenus encaissés</span>
+                  <span className="font-bold text-slate-950">$ {revenuesEncaissees.toLocaleString('fr-CA', { minimumFractionDigits: 2 })}</span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span className="text-slate-500">Dépenses admissibles</span>
+                  <span className="font-bold text-slate-950">$ {depensesAdmissibles.toLocaleString('fr-CA', { minimumFractionDigits: 2 })}</span>
+                </div>
+                <div className="flex justify-between text-xs border-t border-slate-100 pt-2.5 font-bold text-slate-900">
+                  <span>Bénéfice net</span>
+                  <span>$ {beneficeNet.toLocaleString('fr-CA', { minimumFractionDigits: 2 })}</span>
+                </div>
+                <div className="flex justify-between text-xs text-emerald-700">
+                  <span>Marge bénéficiaire</span>
+                  <span className="font-bold">{((beneficeNet / revenuesEncaissees) * 100).toFixed(1)}%</span>
+                </div>
+              </div>
+
+              {/* Repartition des dépenses (Pie / Donut) */}
+              <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-sm mb-4">
+                <h3 className="text-xs font-bold text-slate-900 mb-3 uppercase tracking-wider">Répartition des dépenses</h3>
+                
+                {/* Custom SVG Donut Chart */}
+                <div className="relative w-32 h-32 mx-auto mb-4 flex items-center justify-center">
+                  <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
+                    {/* Transport: 22% */}
+                    <circle cx="18" cy="18" r="15.915" fill="none" stroke="#2563eb" strokeWidth="3.2" strokeDasharray="22 78" strokeDashoffset="0" />
+                    {/* Publicité: 18% */}
+                    <circle cx="18" cy="18" r="15.915" fill="none" stroke="#eab308" strokeWidth="3.2" strokeDasharray="18 82" strokeDashoffset="-22" />
+                    {/* Logiciels: 14% */}
+                    <circle cx="18" cy="18" r="15.915" fill="none" stroke="#a855f7" strokeWidth="3.2" strokeDasharray="14 86" strokeDashoffset="-40" />
+                    {/* Fournitures: 12% */}
+                    <circle cx="18" cy="18" r="15.915" fill="none" stroke="#06b6d4" strokeWidth="3.2" strokeDasharray="12 88" strokeDashoffset="-54" />
+                    {/* Téléphone / Internet: 10% */}
+                    <circle cx="18" cy="18" r="15.915" fill="none" stroke="#ec4899" strokeWidth="3.2" strokeDasharray="10 90" strokeDashoffset="-66" />
+                    {/* Autres: 24% */}
+                    <circle cx="18" cy="18" r="15.915" fill="none" stroke="#64748b" strokeWidth="3.2" strokeDasharray="24 76" strokeDashoffset="-76" />
+                  </svg>
+                  <div className="absolute text-center">
+                    <span className="text-[10px] text-slate-400 font-bold block uppercase">Total</span>
+                    <span className="text-xs font-black text-slate-900">$ {depensesAdmissibles.toLocaleString('fr-CA', { maximumFractionDigits: 0 })}</span>
+                  </div>
+                </div>
+
+                {/* Legends */}
+                <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[10px]">
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-blue-600 flex-shrink-0"></span>
+                    <span className="text-slate-600 truncate">Transport (22%)</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-yellow-500 flex-shrink-0"></span>
+                    <span className="text-slate-600 truncate">Publicité (18%)</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-purple-500 flex-shrink-0"></span>
+                    <span className="text-slate-600 truncate">Logiciels (14%)</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-cyan-500 flex-shrink-0"></span>
+                    <span className="text-slate-600 truncate">Fournitures (12%)</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-pink-500 flex-shrink-0"></span>
+                    <span className="text-slate-600 truncate">Téléphone (10%)</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-slate-500 flex-shrink-0"></span>
+                    <span className="text-slate-600 truncate">Autres (24%)</span>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                onClick={() => setScreen('expenses')}
+                className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold py-2 px-4 rounded-xl shadow-sm text-center transition w-full"
+              >
+                Voir toutes les dépenses
+              </button>
             </div>
-
-            {/* Summary Numbers */}
-            <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-sm space-y-3 mb-4">
-              <div className="flex justify-between text-xs">
-                <span className="text-slate-500">Revenus encaissés</span>
-                <span className="font-bold text-slate-950">$ {revenuesEncaissees.toLocaleString('fr-CA', { minimumFractionDigits: 2 })}</span>
-              </div>
-              <div className="flex justify-between text-xs">
-                <span className="text-slate-500">Dépenses admissibles</span>
-                <span className="font-bold text-slate-950">$ {depensesAdmissibles.toLocaleString('fr-CA', { minimumFractionDigits: 2 })}</span>
-              </div>
-              <div className="flex justify-between text-xs border-t border-slate-100 pt-2.5 font-bold text-slate-900">
-                <span>Bénéfice net</span>
-                <span>$ {beneficeNet.toLocaleString('fr-CA', { minimumFractionDigits: 2 })}</span>
-              </div>
-              <div className="flex justify-between text-xs text-emerald-700">
-                <span>Marge bénéficiaire</span>
-                <span className="font-bold">{((beneficeNet / revenuesEncaissees) * 100).toFixed(1)}%</span>
-              </div>
-            </div>
-
-            {/* Repartition des dépenses (Pie / Donut) */}
-            <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-sm mb-4">
-              <h3 className="text-xs font-bold text-slate-900 mb-3 uppercase tracking-wider">Répartition des dépenses</h3>
-              
-              {/* Custom SVG Donut Chart */}
-              <div className="relative w-32 h-32 mx-auto mb-4 flex items-center justify-center">
-                <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
-                  {/* Transport: 22% */}
-                  <circle cx="18" cy="18" r="15.915" fill="none" stroke="#2563eb" strokeWidth="3.2" strokeDasharray="22 78" strokeDashoffset="0" />
-                  {/* Publicité: 18% */}
-                  <circle cx="18" cy="18" r="15.915" fill="none" stroke="#eab308" strokeWidth="3.2" strokeDasharray="18 82" strokeDashoffset="-22" />
-                  {/* Logiciels: 14% */}
-                  <circle cx="18" cy="18" r="15.915" fill="none" stroke="#a855f7" strokeWidth="3.2" strokeDasharray="14 86" strokeDashoffset="-40" />
-                  {/* Fournitures: 12% */}
-                  <circle cx="18" cy="18" r="15.915" fill="none" stroke="#06b6d4" strokeWidth="3.2" strokeDasharray="12 88" strokeDashoffset="-54" />
-                  {/* Téléphone / Internet: 10% */}
-                  <circle cx="18" cy="18" r="15.915" fill="none" stroke="#ec4899" strokeWidth="3.2" strokeDasharray="10 90" strokeDashoffset="-66" />
-                  {/* Autres: 24% */}
-                  <circle cx="18" cy="18" r="15.915" fill="none" stroke="#64748b" strokeWidth="3.2" strokeDasharray="24 76" strokeDashoffset="-76" />
-                </svg>
-                <div className="absolute text-center">
-                  <span className="text-[10px] text-slate-400 font-bold block uppercase">Total</span>
-                  <span className="text-xs font-black text-slate-900">$ {depensesAdmissibles.toLocaleString('fr-CA', { maximumFractionDigits: 0 })}</span>
-                </div>
-              </div>
-
-              {/* Legends */}
-              <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[10px]">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-blue-600 flex-shrink-0"></span>
-                  <span className="text-slate-600 truncate">Transport (22%)</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-yellow-500 flex-shrink-0"></span>
-                  <span className="text-slate-600 truncate">Publicité (18%)</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-purple-500 flex-shrink-0"></span>
-                  <span className="text-slate-600 truncate">Logiciels (14%)</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-cyan-500 flex-shrink-0"></span>
-                  <span className="text-slate-600 truncate">Fournitures (12%)</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-pink-500 flex-shrink-0"></span>
-                  <span className="text-slate-600 truncate">Téléphone (10%)</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-slate-500 flex-shrink-0"></span>
-                  <span className="text-slate-600 truncate">Autres (24%)</span>
-                </div>
-              </div>
-            </div>
-
-            <button
-              onClick={() => setScreen('expenses')}
-              className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold py-2 px-4 rounded-xl shadow-sm text-center transition w-full"
-            >
-              Voir toutes les dépenses
-            </button>
-          </div>
+          </ProtectedFeature>
         )}
 
         {/* ======================================= */}
         {/* SCREEN 9: PRÉPARATION IMPÔTS */}
         {/* ======================================= */}
-        {currentScreen === 'tax_prep' && (() => {
+        {currentScreen === 'tax_prep' && (
+          <ProtectedFeature
+            plan="pro"
+            feature="tax_prep"
+            currentPlan={resolvedPlan}
+            onUpgradeClick={() => setShowProUpgradeModal(true)}
+          >
+            {(() => {
           // Dynamic calculation based on selectedTaxPeriod
           let taxRev = 145230.00;
           let taxExp = 62450.00;
@@ -3232,6 +3307,8 @@ export default function DeviceSimulator({
             </div>
           );
         })()}
+          </ProtectedFeature>
+        )}
 
         {/* ======================================= */}
         {/* SCREEN 10: CLIENTS */}
@@ -3315,7 +3392,7 @@ export default function DeviceSimulator({
           <ProtectedFeature
             plan="pro"
             feature="accounting_export"
-            currentPlan={isSuperAdminUser ? 'pro' : effectivePlan}
+            currentPlan={resolvedPlan}
             onUpgradeClick={() => setShowProUpgradeModal(true)}
           >
             <ReportsPage
@@ -3350,8 +3427,10 @@ export default function DeviceSimulator({
             companySignature={companySignature}
             setCompanySignature={setCompanySignature}
             currentRegion={currentRegion}
-            isPro={isPro}
+            isPro={effectivePlan === 'pro'}
             setIsPro={setIsPro}
+            effectivePlan={effectivePlan}
+            onOpenUpgradeModal={() => setShowProUpgradeModal(true)}
             isLoading={isLoading}
             setShowResetAllDataConfirm={setShowResetAllDataConfirm}
             triggerToast={triggerToast}
@@ -3594,120 +3673,103 @@ export default function DeviceSimulator({
               <span>Dépenses</span>
             </button>
 
-            <button
-              onClick={() => {
-                setScreen('reports');
+            {(() => {
+              const isProUnlocked = checkFeatureAccess(resolvedPlan, undefined, 'pro');
+              const handleProNavClick = (targetScreen: ScreenId) => {
                 setShowPlusMenu(false);
-              }}
-              className={`flex-1 flex flex-col items-center justify-center gap-0.5 text-[9px] font-medium transition ${
-                currentScreen === 'reports' ? 'text-blue-600' : 'text-slate-400 hover:text-slate-600'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4" />
-              <span>Rapports</span>
-            </button>
+                if (!isProUnlocked) {
+                  triggerToast('Fonctionnalité réservée au forfait Pro.');
+                  setShowProUpgradeModal(true);
+                  return;
+                }
+                setScreen(targetScreen);
+              };
 
-            {/* Plus popover menu button or directly toggles side drawer */}
-            <div className="flex-1 relative group">
-              <button
-                onClick={() => setShowPlusMenu(!showPlusMenu)}
-                className={`w-full flex flex-col items-center justify-center gap-0.5 text-[9px] font-medium transition ${
-                  ['financial_health', 'financial_alerts', 'financial_trends', 'financial_forecasts', 'financial_history', 'monthly_summary', 'tax_prep', 'clients'].includes(currentScreen)
-                    ? 'text-blue-600'
-                    : 'text-slate-400 hover:text-slate-600'
-                }`}
-              >
-                <MoreHorizontal className="w-4 h-4" />
-                <span>Plus</span>
-              </button>
+              return (
+                <>
+                  <button
+                    onClick={() => handleProNavClick('reports')}
+                    className={`flex-1 flex flex-col items-center justify-center gap-0.5 text-[9px] font-medium transition relative ${
+                      !isProUnlocked
+                        ? 'text-slate-400 opacity-65'
+                        : currentScreen === 'reports'
+                          ? 'text-blue-600'
+                          : 'text-slate-400 hover:text-slate-600'
+                    }`}
+                  >
+                    <div className="relative">
+                      <BarChart3 className="w-4 h-4" />
+                      {!isProUnlocked && <Lock className="w-2.5 h-2.5 text-slate-500 absolute -top-1 -right-2" />}
+                    </div>
+                    <span>Rapports</span>
+                  </button>
 
-              {/* Hover/Tap Popup Menu inside Simulator */}
-              <div className={`absolute bottom-[52px] right-0 bg-white border border-slate-100 rounded-xl shadow-xl p-2.5 w-36 space-y-1 z-50 transition ${
-                showPlusMenu ? 'block' : 'hidden group-hover:block hover:block'
-              }`}>
-                <button
-                  onClick={() => {
-                    setScreen('financial_health');
-                    setShowPlusMenu(false);
-                  }}
-                  className="w-full text-left text-[11px] font-medium text-slate-700 hover:bg-slate-50 px-2 py-1.5 rounded flex items-center gap-1.5"
-                >
-                  <TrendingUp className="w-3.5 h-3.5 text-slate-500 shrink-0" /> Analyse détaillée
-                </button>
-                <button
-                  onClick={() => {
-                    setScreen('financial_alerts');
-                    setShowPlusMenu(false);
-                  }}
-                  className="w-full text-left text-[11px] font-medium text-slate-700 hover:bg-slate-50 px-2 py-1.5 rounded flex items-center gap-1.5"
-                >
-                  <AlertTriangle className="w-3.5 h-3.5 text-slate-500 shrink-0" /> Alertes financières
-                </button>
-                <button
-                  onClick={() => {
-                    setScreen('financial_trends');
-                    setShowPlusMenu(false);
-                  }}
-                  className="w-full text-left text-[11px] font-medium text-slate-700 hover:bg-slate-50 px-2 py-1.5 rounded flex items-center gap-1.5"
-                >
-                  <BarChart3 className="w-3.5 h-3.5 text-slate-500 shrink-0" /> Tendances
-                </button>
-                <button
-                  onClick={() => {
-                    setScreen('financial_forecasts');
-                    setShowPlusMenu(false);
-                  }}
-                  className="w-full text-left text-[11px] font-medium text-slate-700 hover:bg-slate-50 px-2 py-1.5 rounded flex items-center gap-1.5"
-                >
-                  <Compass className="w-3.5 h-3.5 text-slate-500 shrink-0" /> Prévisions
-                </button>
-                <button
-                  onClick={() => {
-                    setScreen('financial_history');
-                    setShowPlusMenu(false);
-                  }}
-                  className="w-full text-left text-[11px] font-medium text-slate-700 hover:bg-slate-50 px-2 py-1.5 rounded flex items-center gap-1.5"
-                >
-                  <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" /> Historique
-                </button>
-                <button
-                  onClick={() => {
-                    setScreen('monthly_summary');
-                    setShowPlusMenu(false);
-                  }}
-                  className="w-full text-left text-[11px] font-medium text-slate-700 hover:bg-slate-50 px-2 py-1.5 rounded flex items-center gap-1.5"
-                >
-                  <BarChart3 className="w-3.5 h-3.5 text-slate-500 shrink-0" /> Résumé mensuel
-                </button>
-                <button
-                  onClick={() => {
-                    setScreen('tax_prep');
-                    setShowPlusMenu(false);
-                  }}
-                  className="w-full text-left text-[11px] font-medium text-slate-700 hover:bg-slate-50 px-2 py-1.5 rounded flex items-center gap-1.5"
-                >
-                  <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" /> Impôts Canada
-                </button>
-                <button
-                  onClick={() => {
-                    setScreen('clients');
-                    setShowPlusMenu(false);
-                  }}
-                  className="w-full text-left text-[11px] font-medium text-slate-700 hover:bg-slate-50 px-2 py-1.5 rounded flex items-center gap-1.5"
-                >
-                  <UserPlus className="w-3.5 h-3.5 text-slate-500 shrink-0" /> Clients
-                </button>
-                <button
-                  onClick={() => {
-                    setScreen('products');
-                    setShowPlusMenu(false);
-                  }}
-                  className="w-full text-left text-[11px] font-medium text-slate-700 hover:bg-slate-50 px-2 py-1.5 rounded flex items-center gap-1.5"
-                >
-                  <Package className="w-3.5 h-3.5 text-slate-500 shrink-0" /> Produits & Services
-                </button>
-              </div>
-            </div>
+                  {/* Plus popover menu button or directly toggles side drawer */}
+                  <div className="flex-1 relative group">
+                    <button
+                      onClick={() => setShowPlusMenu(!showPlusMenu)}
+                      className={`w-full flex flex-col items-center justify-center gap-0.5 text-[9px] font-medium transition ${
+                        ['financial_health', 'financial_alerts', 'financial_trends', 'financial_forecasts', 'financial_history', 'monthly_summary', 'tax_prep', 'clients', 'ai_advisor'].includes(currentScreen)
+                          ? 'text-blue-600'
+                          : 'text-slate-400 hover:text-slate-600'
+                      }`}
+                    >
+                      <MoreHorizontal className="w-4 h-4" />
+                      <span>Plus</span>
+                    </button>
+
+                    {/* Hover/Tap Popup Menu inside Simulator */}
+                    <div className={`absolute bottom-[52px] right-0 bg-white border border-slate-100 rounded-xl shadow-xl p-2 w-48 space-y-1 z-50 transition ${
+                      showPlusMenu ? 'block' : 'hidden group-hover:block hover:block'
+                    }`}>
+                      {[
+                        { id: 'financial_health' as ScreenId, label: 'Analyse détaillée', icon: TrendingUp, isProOnly: true },
+                        { id: 'financial_alerts' as ScreenId, label: 'Alertes financières', icon: AlertTriangle, isProOnly: true },
+                        { id: 'ai_advisor' as ScreenId, label: 'Conseiller AI', icon: Sparkles, isProOnly: true },
+                        { id: 'financial_trends' as ScreenId, label: 'Tendances', icon: BarChart3, isProOnly: true },
+                        { id: 'financial_forecasts' as ScreenId, label: 'Prévisions', icon: Compass, isProOnly: true },
+                        { id: 'financial_history' as ScreenId, label: 'Historique', icon: Clock, isProOnly: true },
+                        { id: 'monthly_summary' as ScreenId, label: 'Résumé mensuel', icon: BarChart3, isProOnly: true },
+                        { id: 'tax_prep' as ScreenId, label: 'Impôts Canada', icon: FileText, isProOnly: true },
+                        { id: 'clients' as ScreenId, label: 'Clients', icon: UserPlus, isProOnly: false },
+                        { id: 'products' as ScreenId, label: 'Produits & Services', icon: Package, isProOnly: false },
+                      ].map((menuItem) => {
+                        const MenuIcon = menuItem.icon;
+                        const locked = menuItem.isProOnly && !isProUnlocked;
+                        return (
+                          <button
+                            key={menuItem.id}
+                            onClick={() => {
+                              if (menuItem.isProOnly) {
+                                handleProNavClick(menuItem.id);
+                              } else {
+                                setScreen(menuItem.id);
+                                setShowPlusMenu(false);
+                              }
+                            }}
+                            className={`w-full text-left text-[11px] font-medium px-2 py-1.5 rounded flex items-center justify-between gap-1.5 transition ${
+                              locked
+                                ? 'text-slate-400 opacity-70 hover:bg-slate-50'
+                                : 'text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0 truncate">
+                              <MenuIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span className="truncate">{menuItem.label}</span>
+                            </span>
+                            {locked && (
+                              <span className="inline-flex items-center gap-0.5 text-[8px] font-black px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 shrink-0">
+                                <Lock className="w-2.5 h-2.5" /> PRO
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         )}
 

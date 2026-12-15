@@ -19,7 +19,7 @@ import { useRegional } from '../context/RegionalContext';
 import { useAuth } from '../context/AuthContext';
 import { ScreenId } from '../types';
 import { REGIONS } from '../data/regions';
-import { getFreeTrialInfo } from '../lib/planAccess';
+import { getFreeTrialInfo, normalizeUserPlan } from '../lib/planAccess';
 import { StartBillLogo } from './common/StartBillLogo';
 import { startStripeCheckout, getStripeConfig, StripeConfigResponse } from '../lib/stripeService';
 import { FEATURE_FLAGS } from '../config/featureFlags';
@@ -46,30 +46,29 @@ export const PricingPage: React.FC<PricingPageProps> = ({
   } = useRegional();
 
   const { userPlan, updateUserPlan, user, isSuperAdmin } = useAuth();
-  const effectiveCurrentPlan = (userPlan === 'enterprise' ? 'pro' : userPlan) || currentPlan || 'free';
+  const normalizedAuthPlan = normalizeUserPlan(userPlan);
+  const normalizedPropPlan = currentPlan ? normalizeUserPlan(currentPlan) : null;
+  const effectiveCurrentPlan: 'free' | 'start' | 'pro' =
+    normalizedAuthPlan === 'enterprise' || normalizedAuthPlan === 'pro'
+      ? 'pro'
+      : normalizedAuthPlan === 'start'
+        ? 'start'
+        : normalizedPropPlan === 'enterprise' || normalizedPropPlan === 'pro'
+          ? 'pro'
+          : normalizedPropPlan === 'start'
+            ? 'start'
+            : 'free';
 
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly');
-  const [activePlan, setActivePlan] = useState<'free' | 'start' | 'pro'>(() => {
-    return (effectiveCurrentPlan as any);
-  });
+  const [activePlan, setActivePlan] = useState<'free' | 'start' | 'pro'>(() => effectiveCurrentPlan);
   const [openFaq, setOpenFaq] = useState<number | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [stripeConfig, setStripeConfig] = useState<StripeConfigResponse | null>(null);
   const [isProcessingCheckout, setIsProcessingCheckout] = useState<boolean>(false);
 
   useEffect(() => {
-    if (currentPlan) {
-      setActivePlan(currentPlan);
-    }
-  }, [currentPlan]);
-
-  useEffect(() => {
-    if (userPlan && userPlan !== 'enterprise') {
-      setActivePlan(userPlan as any);
-    } else if (userPlan === 'enterprise') {
-      setActivePlan('pro');
-    }
-  }, [userPlan]);
+    setActivePlan(effectiveCurrentPlan);
+  }, [effectiveCurrentPlan]);
 
   // Load Stripe Restricted Key config status
   useEffect(() => {
@@ -176,17 +175,16 @@ export const PricingPage: React.FC<PricingPageProps> = ({
       period: '/ mois',
       description: 'Factures illimitées pendant 5 jours pour découvrir la plateforme.',
       features: [
-        { label: 'Factures', value: 'Illimitées pendant 5 jours (puis 5)', included: true },
+        { label: 'Factures', value: 'Illimitées 5 jours (puis 5)', included: true },
         { label: 'Période d\'essai', value: '5 jours complets offerts', included: true },
-        { label: 'Clients', value: 'Illimité', included: true },
-        { label: 'Produits', value: 'Illimité', included: true },
-        { label: 'Dépenses', value: 'Illimité', included: true },
+        { label: 'Clients, Produits & Dépenses', value: 'Illimité', included: true },
         { label: 'Paiements', value: 'Manuel (cash, virement)', included: true },
-        { label: 'Téléchargement PDF', value: 'Disponible pendant l\'essai', included: true },
-        { label: 'Rappels WhatsApp / SMS', value: 'Non disponible', included: false },
+        { label: 'Téléchargement PDF', value: trialInfo.isActive ? 'Disponible pendant l\'essai' : 'Forfait Start / Pro', included: trialInfo.isActive },
+        { label: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Rappels WhatsApp / SMS' : 'Relances courriel auto', value: 'Non disponible', included: false },
         { label: 'Alertes fiscales & impôts', value: 'Non disponible', included: false },
+        { label: 'Préparation impôts TPS/TVQ', value: 'Non disponible', included: false },
         { label: 'Analyses financières', value: 'Non disponible', included: false },
-        { label: 'Coaching & Conseils', value: 'Non disponible', included: false },
+        { label: 'Conseiller financier AI', value: 'Non disponible', included: false },
         { label: 'Exports comptables', value: 'Non disponible', included: false },
       ],
       buttonText: activePlan === 'free' 
@@ -205,16 +203,16 @@ export const PricingPage: React.FC<PricingPageProps> = ({
       description: 'L’essentiel pour facturer efficacement.',
       features: [
         { label: 'Factures', value: 'Illimité', included: true },
-        { label: 'Clients', value: 'Illimité', included: true },
-        { label: 'Produits', value: 'Illimité', included: true },
-        { label: 'Dépenses', value: 'Illimité', included: true },
+        { label: 'Période d\'essai', value: '14 jours sans engagement', included: true },
+        { label: 'Clients, Produits & Dépenses', value: 'Illimité', included: true },
         { label: 'Paiements', value: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Manuel + Mobile Money' : 'Interac, Virement & Stripe', included: true },
         { label: 'Téléchargement PDF', value: 'Disponible', included: true },
         { label: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Rappels WhatsApp / SMS' : 'Relances courriel auto', value: 'Disponible', included: true },
-        { label: 'Alertes fiscales & impôts', value: 'Non disponible', included: false },
-        { label: 'Analyses financières', value: 'Non disponible', included: false },
-        { label: 'Coaching & Conseils', value: 'Non disponible', included: false },
-        { label: 'Exports comptables', value: 'Non disponible', included: false },
+        { label: 'Alertes fiscales & impôts', value: 'Forfait Pro', included: false },
+        { label: 'Préparation impôts TPS/TVQ', value: 'Forfait Pro', included: false },
+        { label: 'Analyses financières', value: 'Forfait Pro', included: false },
+        { label: 'Conseiller financier AI', value: 'Forfait Pro', included: false },
+        { label: 'Exports comptables', value: 'Forfait Pro', included: false },
       ],
       buttonText: activePlan === 'start' ? 'Plan Actuel' : 'Essayer Start (14j)',
       buttonVariant: 'primary'
@@ -230,15 +228,15 @@ export const PricingPage: React.FC<PricingPageProps> = ({
       description: 'Solution complète avec alertes, analyses et coaching.',
       features: [
         { label: 'Factures', value: 'Illimité', included: true },
-        { label: 'Clients', value: 'Illimité', included: true },
-        { label: 'Produits', value: 'Illimité', included: true },
-        { label: 'Dépenses', value: 'Illimité', included: true },
+        { label: 'Période d\'essai', value: '14 jours sans engagement', included: true },
+        { label: 'Clients, Produits & Dépenses', value: 'Illimité', included: true },
         { label: 'Paiements', value: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Manuel + Mobile Money' : 'Interac, Virement & Stripe', included: true },
         { label: 'Téléchargement PDF', value: 'Disponible', included: true },
         { label: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Rappels WhatsApp / SMS' : 'Relances courriel auto', value: 'Disponible', included: true },
         { label: 'Alertes fiscales & impôts', value: 'Disponible', included: true },
+        { label: 'Préparation impôts TPS/TVQ', value: 'Disponible', included: true },
         { label: 'Analyses financières', value: 'Disponible', included: true },
-        { label: 'Coaching & Conseils', value: 'Disponible', included: true },
+        { label: 'Conseiller financier AI', value: 'Disponible', included: true },
         { label: 'Exports comptables', value: 'Disponible', included: true },
       ],
       buttonText: activePlan === 'pro' ? 'Plan Actuel' : 'Passer au plan Pro',
@@ -416,9 +414,16 @@ export const PricingPage: React.FC<PricingPageProps> = ({
                     Matrice des fonctionnalités :
                   </div>
                   {plan.features.map((feat, idx) => (
-                    <div key={idx} className="flex items-center justify-between text-xs py-1 border-b border-slate-50 last:border-0">
-                      <span className="text-slate-600 font-medium">{feat.label}</span>
-                      <div className="flex items-center gap-1.5 font-bold">
+                    <div
+                      key={idx}
+                      className={`flex items-center justify-between text-xs py-1.5 px-2 rounded-lg border-b border-slate-50 last:border-0 ${
+                        feat.included ? '' : 'bg-slate-50/70 opacity-65'
+                      }`}
+                    >
+                      <span className={feat.included ? 'text-slate-700 font-semibold' : 'text-slate-400 font-medium'}>
+                        {feat.label}
+                      </span>
+                      <div className="flex items-center gap-1.5 font-bold shrink-0">
                         {feat.included ? (
                           <>
                             <span className="text-slate-900">{feat.value}</span>

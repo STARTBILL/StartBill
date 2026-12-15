@@ -25,7 +25,8 @@ import {
   Send,
   MessageCircle,
   Smartphone,
-  Wallet
+  Wallet,
+  Lock
 } from 'lucide-react';
 import { Invoice, InvoiceStatus, Client, ScreenId, ProductItem } from '../types';
 import { isInvoiceOverdue, getPaymentSectionStatus } from '../lib/paymentStatus';
@@ -46,6 +47,8 @@ import { ErrorState } from './ui/ErrorState';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { Menu } from './ui/Menu';
 import PaymentsPage from './PaymentsPage';
+import { useAuth } from '../context/AuthContext';
+import { checkFeatureAccess, getFreeTrialInfo, normalizeUserPlan } from '../lib/planAccess';
 
 interface InvoicesPageProps {
   invoices: Invoice[];
@@ -69,6 +72,8 @@ interface InvoicesPageProps {
   onRecordPayment?: (invoiceId: string, amount: number, paymentMethod: string, paymentDate: string, reference?: string) => void | Promise<void>;
   currencySymbol?: string;
   companyName?: string;
+  effectivePlan?: 'free' | 'start' | 'pro';
+  onOpenUpgradeModal?: () => void;
 }
 
 export default function InvoicesPage({
@@ -92,8 +97,26 @@ export default function InvoicesPage({
   activeCompany,
   onRecordPayment,
   currencySymbol,
-  companyName
+  companyName,
+  effectivePlan,
+  onOpenUpgradeModal
 }: InvoicesPageProps) {
+  const { user: authUser, userPlan } = useAuth();
+  const resolvedPlan = normalizeUserPlan(effectivePlan || userPlan);
+  const trialInfo = getFreeTrialInfo(authUser?.createdAt);
+  const canUseStripePayment = checkFeatureAccess(resolvedPlan, 'mobile_money');
+  const canUseWhatsAppChannel = checkFeatureAccess(resolvedPlan, 'whatsapp');
+  const canDownloadInvoicePdf = checkFeatureAccess(resolvedPlan, 'pdf') || trialInfo.isActive;
+
+  const triggerStartUpgrade = (featureLabel: string) => {
+    triggerToast(`${featureLabel} réservé au forfait Start ou Pro.`);
+    if (onOpenUpgradeModal) {
+      onOpenUpgradeModal();
+    } else {
+      setScreen('pricing');
+    }
+  };
+
   // Unified workspace tab: Factures vs Paiements & Encaissements
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'invoices' | 'payments'>(
     currentScreen === 'payments' ? 'payments' : 'invoices'
@@ -791,15 +814,33 @@ export default function InvoicesPage({
             <button
               type="button"
               disabled={isGeneratingPaymentLink}
-              onClick={() => handleGenerateStripePayment(selectedInvoice)}
-              className="flex items-center justify-center gap-2 py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs shadow-xs transition cursor-pointer disabled:opacity-50"
+              onClick={() => {
+                if (!canUseStripePayment) {
+                  triggerStartUpgrade('Paiement en ligne Stripe');
+                  return;
+                }
+                handleGenerateStripePayment(selectedInvoice);
+              }}
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl font-bold text-xs shadow-xs transition cursor-pointer disabled:opacity-50 ${
+                canUseStripePayment
+                  ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-400 border border-slate-200'
+              }`}
             >
-              <CreditCard className="w-4 h-4" /> {isGeneratingPaymentLink ? 'Création...' : 'Payer via Stripe'}
+              {canUseStripePayment ? <CreditCard className="w-4 h-4" /> : <Lock className="w-3.5 h-3.5 text-slate-400" />}
+              <span>{isGeneratingPaymentLink ? 'Création...' : 'Payer via Stripe'}</span>
+              {!canUseStripePayment && (
+                <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase">Start</span>
+              )}
             </button>
 
             <button
               type="button"
               onClick={() => {
+                if (!canUseWhatsAppChannel) {
+                  triggerStartUpgrade('Envoi par WhatsApp');
+                  return;
+                }
                 const clientObj = clients.find(c => c.name === selectedInvoice.clientName);
                 const invoiceUrl = getInvoiceDirectUrl(selectedInvoice.id);
                 setWhatsappRecipient(clientObj?.phone || '');
@@ -814,9 +855,17 @@ export default function InvoicesPage({
                 setSendChannel('whatsapp');
                 setShowEmailModal(true);
               }}
-              className="flex items-center justify-center gap-2 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs shadow-xs transition cursor-pointer"
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl font-bold text-xs shadow-xs transition cursor-pointer ${
+                canUseWhatsAppChannel
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-400 border border-slate-200'
+              }`}
             >
-              <MessageCircle className="w-4 h-4" /> Envoyer par WhatsApp
+              {canUseWhatsAppChannel ? <MessageCircle className="w-4 h-4" /> : <Lock className="w-3.5 h-3.5 text-slate-400" />}
+              <span>Envoyer par WhatsApp</span>
+              {!canUseWhatsAppChannel && (
+                <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase">Start</span>
+              )}
             </button>
 
             <Button
@@ -852,7 +901,12 @@ export default function InvoicesPage({
             <Button
               variant="outline"
               size="md"
+              className={!canDownloadInvoicePdf ? 'bg-slate-100 hover:bg-slate-200 text-slate-400 border-slate-200' : ''}
               onClick={() => {
+                if (!canDownloadInvoicePdf) {
+                  triggerStartUpgrade('Téléchargement PDF');
+                  return;
+                }
                 downloadInvoicePdf({
                   invoiceId: selectedInvoice.id,
                   elementId: 'printable-invoice-content',
@@ -862,7 +916,15 @@ export default function InvoicesPage({
                 });
               }}
             >
-              <Download className="w-4 h-4 text-secondary-600" /> Télécharger PDF
+              {canDownloadInvoicePdf ? (
+                <Download className="w-4 h-4 text-secondary-600" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-slate-400" />
+              )}
+              <span>Télécharger PDF</span>
+              {!canDownloadInvoicePdf && (
+                <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase">Start</span>
+              )}
             </Button>
           </div>
 
@@ -1401,22 +1463,40 @@ export default function InvoicesPage({
                             {
                               id: 'stripe-payment',
                               label: (
-                                <div className="flex items-center gap-2 py-1 text-indigo-700 font-bold text-xs w-full">
-                                  <CreditCard className="w-4 h-4 text-indigo-600 shrink-0" />
-                                  <span>Lien Paiement Stripe</span>
+                                <div className={`flex items-center justify-between gap-2 py-1 font-bold text-xs w-full ${canUseStripePayment ? 'text-indigo-700' : 'text-slate-400 opacity-75'}`}>
+                                  <span className="flex items-center gap-2">
+                                    {canUseStripePayment ? <CreditCard className="w-4 h-4 text-indigo-600 shrink-0" /> : <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
+                                    <span>Lien Paiement Stripe</span>
+                                  </span>
+                                  {!canUseStripePayment && <span className="text-[8px] font-black px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase">Start</span>}
                                 </div>
                               ),
-                              onClick: () => handleGenerateStripePayment(inv)
+                              onClick: () => {
+                                if (!canUseStripePayment) {
+                                  triggerStartUpgrade('Paiement en ligne Stripe');
+                                  return;
+                                }
+                                handleGenerateStripePayment(inv);
+                              }
                             },
                             {
                               id: 'whatsapp',
                               label: (
-                                <div className="flex items-center gap-2 py-1 text-emerald-700 font-bold text-xs w-full">
-                                  <MessageCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-                                  <span>Envoyer via WhatsApp</span>
+                                <div className={`flex items-center justify-between gap-2 py-1 font-bold text-xs w-full ${canUseWhatsAppChannel ? 'text-emerald-700' : 'text-slate-400 opacity-75'}`}>
+                                  <span className="flex items-center gap-2">
+                                    {canUseWhatsAppChannel ? <MessageCircle className="w-4 h-4 text-emerald-600 shrink-0" /> : <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
+                                    <span>Envoyer via WhatsApp</span>
+                                  </span>
+                                  {!canUseWhatsAppChannel && <span className="text-[8px] font-black px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase">Start</span>}
                                 </div>
                               ),
-                              onClick: () => handleShareWhatsApp(inv)
+                              onClick: () => {
+                                if (!canUseWhatsAppChannel) {
+                                  triggerStartUpgrade('Envoi par WhatsApp');
+                                  return;
+                                }
+                                handleShareWhatsApp(inv);
+                              }
                             },
                             {
                               id: 'email',
@@ -1431,12 +1511,21 @@ export default function InvoicesPage({
                             {
                               id: 'sms',
                               label: (
-                                <div className="flex items-center gap-2 py-1 text-purple-700 font-bold text-xs w-full">
-                                  <Smartphone className="w-4 h-4 text-purple-600 shrink-0" />
-                                  <span>Envoyer par SMS</span>
+                                <div className={`flex items-center justify-between gap-2 py-1 font-bold text-xs w-full ${canUseWhatsAppChannel ? 'text-purple-700' : 'text-slate-400 opacity-75'}`}>
+                                  <span className="flex items-center gap-2">
+                                    {canUseWhatsAppChannel ? <Smartphone className="w-4 h-4 text-purple-600 shrink-0" /> : <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
+                                    <span>Envoyer par SMS</span>
+                                  </span>
+                                  {!canUseWhatsAppChannel && <span className="text-[8px] font-black px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 uppercase">Start</span>}
                                 </div>
                               ),
-                              onClick: () => handleShareSms(inv)
+                              onClick: () => {
+                                if (!canUseWhatsAppChannel) {
+                                  triggerStartUpgrade('Envoi par SMS');
+                                  return;
+                                }
+                                handleShareSms(inv);
+                              }
                             },
                             {
                               id: 'facebook',
