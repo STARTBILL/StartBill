@@ -326,7 +326,8 @@ export async function getPaymentsByBusiness(businessRef: string): Promise<Paymen
     const q = query(
       collection(db, 'payments'),
       where('businessRef', '==', businessRef),
-      orderBy('paymentDate', 'desc')
+      orderBy('paymentDate', 'desc'),
+      limit(200)
     );
     const snap = await getDocs(q);
     return snap.docs.map(d => ({ id: d.id, ...d.data() } as Payment));
@@ -343,7 +344,8 @@ export async function getPaymentsByInvoice(invoiceRef: string): Promise<Payment[
   try {
     const q = query(
       collection(db, 'payments'),
-      where('invoiceRef', '==', invoiceRef)
+      where('invoiceRef', '==', invoiceRef),
+      limit(50)
     );
     const snap = await getDocs(q);
     return snap.docs.map(d => ({ id: d.id, ...d.data() } as Payment));
@@ -540,7 +542,8 @@ export async function getFinancialObligations(businessRef: string): Promise<Fina
     const q = query(
       collection(db, OBLIGATIONS_COLLECTION),
       where('businessRef', '==', businessRef),
-      orderBy('dueDate', 'asc')
+      orderBy('dueDate', 'asc'),
+      limit(200)
     );
     const snap = await getDocs(q);
     return snap.docs.map(d => ({ id: d.id, ...d.data() } as FinancialObligation));
@@ -724,7 +727,8 @@ export async function getFinancialAlerts(businessRef: string): Promise<Financial
       collection(db, FINANCIAL_ALERTS_COLLECTION),
       where('businessRef', '==', businessRef),
       orderBy('severity', 'asc'),
-      orderBy('createdAt', 'desc')
+      orderBy('createdAt', 'desc'),
+      limit(100)
     );
     const snap = await getDocs(q);
     return snap.docs.map(d => ({ id: d.id, ...d.data() } as FinancialAlert));
@@ -744,7 +748,8 @@ export async function getFinancialObligationsByStatus(businessRef: string, statu
       collection(db, OBLIGATIONS_COLLECTION),
       where('businessRef', '==', businessRef),
       where('status', '==', status),
-      orderBy('dueDate', 'asc')
+      orderBy('dueDate', 'asc'),
+      limit(200)
     );
     const snap = await getDocs(q);
     return snap.docs.map(d => ({ id: d.id, ...d.data() } as FinancialObligation));

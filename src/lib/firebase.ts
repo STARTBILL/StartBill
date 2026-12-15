@@ -8,6 +8,7 @@ import {
   writeBatch,
   query,
   where,
+  limit,
   onSnapshot
 } from 'firebase/firestore';
 import { auth, db, storage, googleProvider } from '../firebase/config';
@@ -92,7 +93,7 @@ export async function getInvoicesFromFirestore(userId?: string, region?: 'canada
   }
 
   try {
-    const qInvoices = query(collection(db, 'invoices'), where('userId', '==', targetUid));
+    const qInvoices = query(collection(db, 'invoices'), where('userId', '==', targetUid), limit(500));
     const querySnapshot = await getDocs(qInvoices);
     const invoices: Invoice[] = [];
     querySnapshot.forEach((docSnap) => {
@@ -117,7 +118,7 @@ export function subscribeUserInvoices(
   onData: (invoices: Invoice[], fromCache: boolean) => void,
   onError?: (err: unknown) => void
 ): () => void {
-  const qInvoices = query(collection(db, 'invoices'), where('userId', '==', userId));
+  const qInvoices = query(collection(db, 'invoices'), where('userId', '==', userId), limit(500));
   return onSnapshot(
     qInvoices,
     (querySnapshot) => {
@@ -170,7 +171,8 @@ export async function deleteInvoiceFromFirestore(invoiceId: string): Promise<voi
     const q = query(
       collection(db, 'invoices'),
       where('userId', '==', auth.currentUser.uid),
-      where('id', '==', invoiceId)
+      where('id', '==', invoiceId),
+      limit(20)
     );
     const snap = await getDocs(q);
     if (!snap.empty) {
@@ -192,7 +194,7 @@ export async function getExpensesFromFirestore(userId?: string, region?: 'canada
   }
 
   try {
-    const qExpenses = query(collection(db, 'expenses'), where('userId', '==', targetUid));
+    const qExpenses = query(collection(db, 'expenses'), where('userId', '==', targetUid), limit(500));
     const querySnapshot = await getDocs(qExpenses);
     const expenses: Expense[] = [];
     querySnapshot.forEach((docSnap) => {
@@ -217,7 +219,7 @@ export function subscribeUserExpenses(
   onData: (expenses: Expense[], fromCache: boolean) => void,
   onError?: (err: unknown) => void
 ): () => void {
-  const qExpenses = query(collection(db, 'expenses'), where('userId', '==', userId));
+  const qExpenses = query(collection(db, 'expenses'), where('userId', '==', userId), limit(500));
   return onSnapshot(
     qExpenses,
     (querySnapshot) => {
@@ -269,7 +271,8 @@ export async function deleteExpenseFromFirestore(expenseId: string): Promise<voi
     const q = query(
       collection(db, 'expenses'),
       where('userId', '==', auth.currentUser.uid),
-      where('id', '==', expenseId)
+      where('id', '==', expenseId),
+      limit(20)
     );
     const snap = await getDocs(q);
     if (!snap.empty) {
@@ -291,7 +294,7 @@ export async function getClientsFromFirestore(userId?: string, region?: 'canada'
   }
 
   try {
-    const qClients = query(collection(db, 'clients'), where('userId', '==', targetUid));
+    const qClients = query(collection(db, 'clients'), where('userId', '==', targetUid), limit(500));
     const querySnapshot = await getDocs(qClients);
     const clients: Client[] = [];
     querySnapshot.forEach((docSnap) => {
@@ -316,7 +319,7 @@ export function subscribeUserClients(
   onData: (clients: Client[], fromCache: boolean) => void,
   onError?: (err: unknown) => void
 ): () => void {
-  const qClients = query(collection(db, 'clients'), where('userId', '==', userId));
+  const qClients = query(collection(db, 'clients'), where('userId', '==', userId), limit(500));
   return onSnapshot(
     qClients,
     (querySnapshot) => {
@@ -368,7 +371,8 @@ export async function deleteClientFromFirestore(clientId: string): Promise<void>
     const q = query(
       collection(db, 'clients'),
       where('userId', '==', auth.currentUser.uid),
-      where('id', '==', clientId)
+      where('id', '==', clientId),
+      limit(20)
     );
     const snap = await getDocs(q);
     if (!snap.empty) {
@@ -426,21 +430,21 @@ export async function resetFirestoreData(userId?: string): Promise<void> {
   if (!targetUid) return;
 
   try {
-    const invSnap = await getDocs(query(collection(db, 'invoices'), where('userId', '==', targetUid)));
+    const invSnap = await getDocs(query(collection(db, 'invoices'), where('userId', '==', targetUid), limit(450)));
     const batch1 = writeBatch(db);
     invSnap.forEach((docSnap) => {
       batch1.delete(docSnap.ref);
     });
     await batch1.commit();
 
-    const expSnap = await getDocs(query(collection(db, 'expenses'), where('userId', '==', targetUid)));
+    const expSnap = await getDocs(query(collection(db, 'expenses'), where('userId', '==', targetUid), limit(450)));
     const batch2 = writeBatch(db);
     expSnap.forEach((docSnap) => {
       batch2.delete(docSnap.ref);
     });
     await batch2.commit();
 
-    const cliSnap = await getDocs(query(collection(db, 'clients'), where('userId', '==', targetUid)));
+    const cliSnap = await getDocs(query(collection(db, 'clients'), where('userId', '==', targetUid), limit(450)));
     const batch3 = writeBatch(db);
     cliSnap.forEach((docSnap) => {
       batch3.delete(docSnap.ref);

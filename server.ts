@@ -17,6 +17,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT) || 3000;
 
 // Initialize Firebase Client SDK (for public/webhook Firestore ops) & Firebase Admin Auth (verifyIdToken only - zero IAM needed)
@@ -54,6 +55,8 @@ function initStripeClient(apiKey: string) {
   if (apiKey) {
     stripe = new Stripe(apiKey, {
       apiVersion: '2025-02-24.acacia' as any,
+      timeout: 10_000,
+      maxNetworkRetries: 1,
       appInfo: {
         name: 'StartBill SaaS',
         version: '1.0.0',
@@ -168,12 +171,64 @@ async function syncSubscriptionToFirestoreSafe(params: {
   }
 }
 
+// Bounded rate limiting helper (defined early so webhook + global API limiters can share it)
+const rateLimitBuckets = new Map<string, number[]>();
+function createRateLimiter(
+  bucketName: string,
+  maxRequests: number,
+  windowMs: number,
+  keyBy: 'actor' | 'ip' = 'actor'
+) {
+  return (req: AuthenticatedRegionRequest, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    const clientIp =
+      req.ip ||
+      req.socket.remoteAddress ||
+      'unknown';
+    const actorPart = keyBy === 'ip' ? clientIp : (req.authUser?.uid || clientIp);
+    const actorKey = `${bucketName}:${actorPart}`;
+    const timestamps = (rateLimitBuckets.get(actorKey) || []).filter((ts) => now - ts < windowMs);
+
+    if (timestamps.length >= maxRequests) {
+      const oldest = timestamps[0] || now;
+      const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        success: false,
+        error: `Trop de requêtes effectuées. Veuillez patienter ${retryAfterSec} secondes avant de réessayer.`,
+      });
+      return;
+    }
+
+    timestamps.push(now);
+    rateLimitBuckets.set(actorKey, timestamps);
+    if (rateLimitBuckets.size > 5000) {
+      for (const [k, vals] of rateLimitBuckets.entries()) {
+        if (vals.every((ts) => now - ts >= windowMs)) rateLimitBuckets.delete(k);
+      }
+      while (rateLimitBuckets.size > 5000) {
+        const oldestKey = rateLimitBuckets.keys().next().value;
+        if (!oldestKey) break;
+        rateLimitBuckets.delete(oldestKey);
+      }
+    }
+    next();
+  };
+}
+
+const globalApiRateLimiter = createRateLimiter('api_global', 120, 60_000, 'ip');
+const publicConfigRateLimiter = createRateLimiter('public_config', 45, 60_000, 'ip');
+const webhookRateLimiter = createRateLimiter('stripe_webhook', 120, 60_000, 'ip');
+const adminRateLimiter = createRateLimiter('admin', 30, 60_000, 'actor');
+const stripeRateLimiter = createRateLimiter('stripe', 20, 60_000, 'actor');
+
 // -------------------------------------------------------------
 // 1. STRIPE WEBHOOK (Raw body parser + Fail-Closed Signature & Replay Protection)
 // -------------------------------------------------------------
 app.post(
   '/api/stripe/webhook',
-  express.raw({ type: 'application/json' }),
+  webhookRateLimiter,
+  express.raw({ type: 'application/json', limit: '256kb' }),
   async (req: Request, res: Response): Promise<void> => {
     if (!stripe) {
       res.status(503).json({ error: 'Stripe non initialisé sur le serveur.' });
@@ -373,9 +428,18 @@ app.post(
   }
 );
 
-// Standard JSON parser for API routes
-app.use(express.json({ limit: '25mb' }));
-app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+// Standard JSON parser for API routes (tightened to 100kb against payload DoS)
+app.use(express.json({ limit: '100kb' }));
+app.use(express.urlencoded({ extended: true, limit: '100kb' }));
+
+// Global IP-level rate limit on /api before JWT verification / Firestore lookups
+app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  if (req.path === '/stripe/webhook') {
+    next();
+    return;
+  }
+  globalApiRateLimiter(req as AuthenticatedRegionRequest, res, next);
+});
 
 // CORS configuration to support the official domain startbill.ca (Hostinger) and dev environments
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -414,7 +478,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 });
 
 // Endpoint de statut et configuration de domaine (Hostinger startbill.ca)
-app.get('/api/domain-config', (_req: Request, res: Response) => {
+app.get('/api/domain-config', publicConfigRateLimiter, (_req: Request, res: Response) => {
   res.json({
     primaryDomain: 'startbill.ca',
     canonicalUrl: 'https://startbill.ca',
@@ -491,42 +555,6 @@ function requireFirebaseAuth(
   next();
 }
 
-const rateLimitBuckets = new Map<string, number[]>();
-function createRateLimiter(bucketName: string, maxRequests: number, windowMs: number) {
-  return (req: AuthenticatedRegionRequest, res: Response, next: NextFunction): void => {
-    const now = Date.now();
-    const clientIp =
-      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
-      req.socket.remoteAddress ||
-      'unknown';
-    const actorKey = `${bucketName}:${req.authUser?.uid || clientIp}`;
-    const timestamps = (rateLimitBuckets.get(actorKey) || []).filter((ts) => now - ts < windowMs);
-
-    if (timestamps.length >= maxRequests) {
-      const oldest = timestamps[0] || now;
-      const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
-      res.setHeader('Retry-After', String(retryAfterSec));
-      res.status(429).json({
-        success: false,
-        error: `Trop de requêtes effectuées. Veuillez patienter ${retryAfterSec} secondes avant de réessayer.`,
-      });
-      return;
-    }
-
-    timestamps.push(now);
-    rateLimitBuckets.set(actorKey, timestamps);
-    if (rateLimitBuckets.size > 5000) {
-      for (const [k, vals] of rateLimitBuckets.entries()) {
-        if (vals.every((ts) => now - ts >= windowMs)) rateLimitBuckets.delete(k);
-      }
-    }
-    next();
-  };
-}
-
-const adminRateLimiter = createRateLimiter('admin', 30, 60_000);
-const stripeRateLimiter = createRateLimiter('stripe', 20, 60_000);
-
 app.use('/api', attachVerifiedFirebaseUser);
 
 // Middleware de sécurité : Cloisonnement strict des données inter-régions
@@ -578,7 +606,7 @@ app.get('/api/admin/verify', (req: AuthenticatedRegionRequest, res: Response) =>
 // -------------------------------------------------------------
 // 2. STRIPE CONFIG STATUS
 // -------------------------------------------------------------
-app.get('/api/stripe/config', (_req: Request, res: Response) => {
+app.get('/api/stripe/config', publicConfigRateLimiter, (_req: Request, res: Response) => {
   const isConfigured = Boolean(stripeApiKey);
   const isRestricted = stripeApiKey.startsWith('rk_');
   const isLive = stripeApiKey.includes('_live_');
@@ -634,7 +662,13 @@ app.post('/api/stripe/verify-access-policies', adminRateLimiter, requireFirebase
       return;
     }
 
-    const testStripeInstance = candidateKey ? new Stripe(candidateKey, { apiVersion: '2025-02-24.acacia' as any }) : stripe;
+    const testStripeInstance = candidateKey
+      ? new Stripe(candidateKey, {
+          apiVersion: '2025-02-24.acacia' as any,
+          timeout: 8_000,
+          maxNetworkRetries: 0,
+        })
+      : stripe;
     if (!testStripeInstance) {
       res.status(500).json({ error: 'Instance Stripe indisponible' });
       return;
@@ -1366,9 +1400,12 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[StartBill Applet] Server listening on http://0.0.0.0:${PORT}`);
   });
+  httpServer.requestTimeout = 15_000;
+  httpServer.headersTimeout = 10_000;
+  httpServer.keepAliveTimeout = 5_000;
 }
 
 startServer().catch((err) => {

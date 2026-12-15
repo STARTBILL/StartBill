@@ -6,6 +6,7 @@ import {
   deleteDoc, 
   query, 
   where,
+  limit,
   arrayUnion
 } from 'firebase/firestore';
 import { db } from './firebase';
@@ -254,7 +255,7 @@ export async function persistDismissedNotificationInFirestore(userId: string, al
 export async function getAlertsFromFirestore(userId: string): Promise<SmartAlert[]> {
   try {
     const alertsRef = collection(db, 'alerts');
-    const q = query(alertsRef, where('userId', '==', userId));
+    const q = query(alertsRef, where('userId', '==', userId), limit(100));
     const snap = await getDocs(q);
     const list: SmartAlert[] = [];
     snap.forEach((docSnap) => {

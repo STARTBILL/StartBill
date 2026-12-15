@@ -454,7 +454,7 @@ export async function deleteAdminUser(uid: string): Promise<void> {
 // -------------------------------------------------------------
 export async function getAllAdminSubscriptions(): Promise<AdminSubscription[]> {
   try {
-    const snap = await getDocs(collection(db, 'subscriptions'));
+    const snap = await getDocs(query(collection(db, 'subscriptions'), limit(250)));
     const list: AdminSubscription[] = [];
     snap.forEach(d => list.push(d.data() as AdminSubscription));
     return list;
@@ -478,7 +478,7 @@ export async function saveAdminSubscription(sub: AdminSubscription): Promise<voi
 // -------------------------------------------------------------
 export async function getAllAdminPayments(): Promise<AdminPayment[]> {
   try {
-    const snap = await getDocs(collection(db, 'payments'));
+    const snap = await getDocs(query(collection(db, 'payments'), limit(250)));
     const list: AdminPayment[] = [];
     snap.forEach(d => list.push(d.data() as AdminPayment));
     return list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
@@ -502,7 +502,7 @@ export async function saveAdminPayment(payment: AdminPayment): Promise<void> {
 // -------------------------------------------------------------
 export async function getAllLearningArticles(): Promise<LearningArticle[]> {
   try {
-    const snap = await getDocs(collection(db, 'learning_articles'));
+    const snap = await getDocs(query(collection(db, 'learning_articles'), limit(100)));
     const list: LearningArticle[] = [];
     snap.forEach(d => list.push(d.data() as LearningArticle));
     return list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
@@ -535,7 +535,7 @@ export async function deleteLearningArticle(id: string): Promise<void> {
 // -------------------------------------------------------------
 export async function getAllAdminAlerts(): Promise<GlobalAlert[]> {
   try {
-    const snap = await getDocs(collection(db, 'alerts'));
+    const snap = await getDocs(query(collection(db, 'alerts'), limit(200)));
     const list: GlobalAlert[] = [];
     snap.forEach(d => list.push(d.data() as GlobalAlert));
     return list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
@@ -568,7 +568,7 @@ export async function deleteAdminAlert(id: string): Promise<void> {
 // -------------------------------------------------------------
 export async function getAllAdminRegionalSettings(): Promise<RegionalSettingConfig[]> {
   try {
-    const snap = await getDocs(collection(db, 'regionalSettings'));
+    const snap = await getDocs(query(collection(db, 'regionalSettings'), limit(20)));
     const list: RegionalSettingConfig[] = [];
     snap.forEach(d => {
       const data = d.data() as RegionalSettingConfig;

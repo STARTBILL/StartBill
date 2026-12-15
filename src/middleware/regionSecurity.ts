@@ -22,6 +22,10 @@ export interface AuthenticatedRegionRequest extends Request {
  * 3. Vérifie dans Firestore (`users/{uid}`) la région irréversible choisie à l'inscription.
  * 4. Rejette (403 Forbidden) toute tentative de ciblage d'une autre région.
  */
+const USER_REGION_CACHE_TTL_MS = 30_000;
+const MAX_REGION_CACHE_ENTRIES = 2000;
+const userRegionCache = new Map<string, { region?: 'canada' | 'afrique' | 'haiti'; role?: string; cachedAt: number }>();
+
 export function createRegionIsolationMiddleware(db: Firestore | null) {
   return async (req: AuthenticatedRegionRequest, res: Response, next: NextFunction): Promise<void> => {
     if (
@@ -40,16 +44,42 @@ export function createRegionIsolationMiddleware(db: Firestore | null) {
 
       if (verifiedUid && db) {
         req.userId = verifiedUid;
-        const userRef = doc(db, 'users', verifiedUid);
-        const userSnap = await getDoc(userRef);
+        const now = Date.now();
+        let cachedEntry = userRegionCache.get(verifiedUid);
+        if (cachedEntry && now - cachedEntry.cachedAt > USER_REGION_CACHE_TTL_MS) {
+          userRegionCache.delete(verifiedUid);
+          cachedEntry = undefined;
+        }
 
-        if (userSnap.exists()) {
-          const userData = userSnap.data();
-          const registeredRegion = userData.region as 'canada' | 'afrique' | 'haiti' | undefined;
+        let registeredRegion: 'canada' | 'afrique' | 'haiti' | undefined;
+        let userRole: string | undefined;
+        let hasUserRecord = false;
+
+        if (cachedEntry) {
+          registeredRegion = cachedEntry.region;
+          userRole = cachedEntry.role;
+          hasUserRecord = true;
+        } else {
+          const userRef = doc(db, 'users', verifiedUid);
+          const userSnap = await getDoc(userRef);
+          if (userSnap.exists()) {
+            const userData = userSnap.data();
+            registeredRegion = userData.region as 'canada' | 'afrique' | 'haiti' | undefined;
+            userRole = typeof userData.role === 'string' ? userData.role : undefined;
+            hasUserRecord = true;
+            userRegionCache.set(verifiedUid, { region: registeredRegion, role: userRole, cachedAt: now });
+            if (userRegionCache.size > MAX_REGION_CACHE_ENTRIES) {
+              const oldestKey = userRegionCache.keys().next().value;
+              if (oldestKey) userRegionCache.delete(oldestKey);
+            }
+          }
+        }
+
+        if (hasUserRecord) {
           const isSuperAdmin =
             verifiedEmail === 'contact.startbill@gmail.com' ||
             verifiedEmail === 'admin.canada@startbill.com' ||
-            userData.role === 'admin';
+            userRole === 'admin';
 
           if (isSuperAdmin) {
             req.userRegion = resolveActiveRegion((requestedRegion as any) || registeredRegion);
