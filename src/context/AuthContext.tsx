@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { 
   onAuthStateChanged, 
   User as FirebaseUser, 
@@ -92,6 +92,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [adminPreviewPlan, setAdminPreviewPlan] = useState<UserPlan | null>(null);
+  const adminPreviewPlanRef = useRef<UserPlan | null>(null);
 
   useEffect(() => {
     let unsubscribeDoc: (() => void) | null = null;
@@ -139,7 +140,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
 
             const userPlanValue: UserPlan = isSuper
-              ? (adminPreviewPlan || 'enterprise')
+              ? (adminPreviewPlanRef.current || 'enterprise')
               : resolvedPlan;
 
             setUser({
@@ -167,7 +168,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setUser({
               uid: fbUser.uid,
               email: effectiveEmail,
-              plan: isSuper ? (adminPreviewPlan || 'enterprise') : 'free',
+              plan: isSuper ? (adminPreviewPlanRef.current || 'enterprise') : 'free',
               role: isSuper ? 'admin' : 'user',
               fullName: fbUser.displayName || (isSuper ? 'Super Administrateur StartBill' : undefined),
               isAnonymous: fbUser.isAnonymous,
@@ -182,7 +183,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUser({
             uid: fbUser.uid,
             email: effectiveEmail,
-            plan: isSuper ? (adminPreviewPlan || 'enterprise') : 'free',
+            plan: isSuper ? (adminPreviewPlanRef.current || 'enterprise') : 'free',
             role: isSuper ? 'admin' : 'user',
             isAnonymous: fbUser.isAnonymous,
             isSuperAdmin: isSuper
@@ -249,7 +250,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const loadedProfile: UserProfile = {
       uid: fbUser.uid,
       email: fbUser.email,
-      plan: isSuper ? (adminPreviewPlan || 'enterprise') : normalizeUserPlan(profileData.plan),
+      plan: isSuper ? (adminPreviewPlanRef.current || 'enterprise') : normalizeUserPlan(profileData.plan),
       role: isSuper ? 'admin' : (profileData.role || 'user'),
       fullName: profileData.fullName || fbUser.displayName || undefined,
       companyName: profileData.companyName,
@@ -365,7 +366,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         profile = {
           uid: fbUser.uid,
           email: fbUser.email,
-          plan: isSuper ? (adminPreviewPlan || 'enterprise') : normalizeUserPlan(data.plan),
+          plan: isSuper ? (adminPreviewPlanRef.current || 'enterprise') : normalizeUserPlan(data.plan),
           role: isSuper ? 'admin' : ((data.role as UserRole) || 'user'),
           fullName: data.fullName || fbUser.displayName || (isSuper ? 'Super Administrateur StartBill' : undefined),
           companyName: data.companyName || (isSuper ? 'StartBill HQ' : undefined),
@@ -484,7 +485,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (isAdminActor) {
-      setAdminPreviewPlan(safePlan === 'enterprise' ? null : safePlan);
+      const nextPreview = safePlan === 'enterprise' ? null : safePlan;
+      adminPreviewPlanRef.current = nextPreview;
+      setAdminPreviewPlan(nextPreview);
     }
 
     try {
@@ -499,6 +502,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ...(stripeProof?.stripeSubscriptionId ? { stripeSubscriptionId: stripeProof.stripeSubscriptionId } : {}),
       ...(stripeProof?.stripeSessionId ? { lastVerifiedStripeSessionId: stripeProof.stripeSessionId } : {}),
     } : null);
+
+    // If Super Admin is previewing a plan locally without Stripe checkout, avoid overwriting their Firestore account plan
+    if (isAdminActor && !hasValidStripeProof) return;
 
     const targetUid = firebaseUser?.uid;
     if (!targetUid) return;
@@ -532,6 +538,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOutUser = async () => {
     await signOut(auth);
+    adminPreviewPlanRef.current = null;
     setAdminPreviewPlan(null);
     try {
       localStorage.removeItem('startbill_active_user');
@@ -542,7 +549,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const userPlan: UserPlan = isSuperAdminEmail(user?.email || firebaseUser?.email)
-    ? (adminPreviewPlan || normalizeUserPlan(user?.plan) || 'enterprise')
+    ? (adminPreviewPlan || 'enterprise')
     : normalizeUserPlan(user?.plan);
   const userRole: UserRole = user?.role || 'user';
   const isSuperAdmin: boolean = Boolean(user?.isSuperAdmin || isSuperAdminEmail(user?.email || firebaseUser?.email));
