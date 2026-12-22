@@ -1982,10 +1982,12 @@ app.post(
         return;
       }
 
+      const startedAt = Date.now();
       const todayIso = new Date().toISOString().slice(0, 10);
       const interaction = await client.interactions.create({
-        model: 'gemini-helium',
+        model: 'gemini-3.5-flash-lite',
         store: false,
+        generation_config: { thinking_level: 'minimal' },
         system_instruction: `${RECEIPT_EXTRACTION_SYSTEM_INSTRUCTION}\n\nToday's date is ${todayIso}.`,
         input: [
           {
@@ -2032,6 +2034,7 @@ app.post(
           },
         },
       });
+      console.log(`[Receipt OCR] Completed in ${Date.now() - startedAt}ms (${normalizedMime})`);
 
       const rawText = (interaction.output_text || '').trim();
       if (!rawText) {

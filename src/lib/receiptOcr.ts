@@ -33,19 +33,45 @@ export async function extractReceiptData(dataUrl: string): Promise<ReceiptOcrRes
 
   const idToken = await currentUser.getIdToken();
 
-  const response = await fetch('/api/expenses/extract-receipt', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({ dataUrl }),
-  });
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 30_000);
+
+  let response: Response;
+  try {
+    response = await fetch('/api/expenses/extract-receipt', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ dataUrl }),
+      signal: controller.signal,
+    });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error('L’analyse du reçu a pris trop de temps. Essayez une photo plus nette ou plus légère.');
+    }
+    throw new Error('Connexion au serveur OCR impossible. Vérifiez votre réseau et réessayez.');
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 
   const payload = await response.json().catch(() => null);
   if (!response.ok || !payload?.success || !payload?.data) {
+    if (payload?.error) {
+      throw new Error(payload.error);
+    }
+    if (response.status === 404) {
+      throw new Error("Le service OCR n'est pas encore déployé sur ce domaine. Republiez la nouvelle version.");
+    }
+    if (response.status === 413) {
+      throw new Error('Le fichier est trop volumineux pour le serveur. Essayez une photo plus légère.');
+    }
+    if (response.status === 502 || response.status === 504) {
+      throw new Error("Le serveur OCR a expiré ou est temporairement indisponible. Réessayez dans un instant.");
+    }
     throw new Error(
-      payload?.error || "Impossible d'analyser ce reçu pour le moment. Veuillez saisir les champs manuellement."
+      `Impossible d'analyser ce reçu (code ${response.status}). Veuillez réessayer ou saisir les champs manuellement.`
     );
   }
 
