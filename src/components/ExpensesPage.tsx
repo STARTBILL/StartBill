@@ -25,7 +25,11 @@ import {
   FileText,
   CheckCircle2,
   AlertCircle,
-  Download
+  Download,
+  Camera,
+  Loader2,
+  Check,
+  AlertTriangle
 } from 'lucide-react';
 import { Expense, ScreenId } from '../types';
 import { Button } from './ui/Button';
@@ -39,6 +43,13 @@ import { calculateTaxes } from './DeviceSimulator';
 import { getRegionalTaxConfig, calculateRegionalTaxes, CANADIAN_PROVINCES, TaxRegion } from '../lib/regionalTaxes';
 import { REGIONS } from '../data/regions';
 import { prepareReceiptFile } from '../lib/imageCompression';
+import {
+  extractReceiptData,
+  mapOcrCategoryToStartBill,
+  mapOcrPaymentMethodToStartBill,
+  splitPrintedTaxForProvince,
+  ReceiptOcrResult,
+} from '../lib/receiptOcr';
 import { downloadSafeCsv } from '../lib/fileSecurity';
 
 interface ExpensesPageProps {
@@ -104,6 +115,9 @@ export default function ExpensesPage({
   const [formPaymentMethod, setFormPaymentMethod] = useState('Carte bancaire');
   const [formNotes, setFormNotes] = useState('');
   const [formReceiptUrl, setFormReceiptUrl] = useState('');
+  const [isScanningReceipt, setIsScanningReceipt] = useState(false);
+  const [receiptOcrResult, setReceiptOcrResult] = useState<ReceiptOcrResult | null>(null);
+  const [receiptOcrError, setReceiptOcrError] = useState<string | null>(null);
 
   // Strict active region detection
   const currentRegion: TaxRegion = (activeCompany?.region || (typeof localStorage !== 'undefined' ? localStorage.getItem('startbill_region') : 'canada') || 'canada') as TaxRegion;
@@ -273,7 +287,83 @@ export default function ExpensesPage({
     setFormPaymentMethod('Carte bancaire');
     setFormNotes('');
     setFormReceiptUrl('');
+    setReceiptOcrResult(null);
+    setReceiptOcrError(null);
     setShowModal(true);
+  };
+
+  const runReceiptOcr = async (dataUrl: string) => {
+    setIsScanningReceipt(true);
+    setReceiptOcrError(null);
+    setReceiptOcrResult(null);
+    try {
+      const result = await extractReceiptData(dataUrl);
+      setReceiptOcrResult(result);
+
+      if (!result.receipt) {
+        triggerToast('Document illisible ou non reconnu comme un reçu payé.');
+        return;
+      }
+
+      if (result.vendor) {
+        setFormProvider(result.vendor);
+      }
+      if (result.date) {
+        setFormDate(result.date);
+      }
+      const mappedCategory = mapOcrCategoryToStartBill(result.category);
+      if (mappedCategory) {
+        const normalizedCategory = mappedCategory === 'Autres' ? 'Autre' : mappedCategory;
+        if (CATEGORIES.includes(normalizedCategory)) {
+          setFormCategory(normalizedCategory);
+        }
+      }
+      const mappedPayment = mapOcrPaymentMethodToStartBill(result.paymentMethod);
+      if (mappedPayment) {
+        setFormPaymentMethod(mappedPayment);
+      }
+      if (result.totalCents !== null) {
+        if (result.taxCents !== null && result.totalCents >= result.taxCents) {
+          const htCents = result.totalCents - result.taxCents;
+          setFormAmountHt((htCents / 100).toFixed(2));
+          const split = splitPrintedTaxForProvince(result.taxCents, formProvince);
+          setFormTps(split.tps);
+          setFormTvq(split.tvq);
+          setFormTaxMode(result.taxCents === 0 ? 'exempt' : 'standard');
+        } else {
+          // Never guess missing taxes: keep full total in HT and let user confirm tax
+          setFormAmountHt((result.totalCents / 100).toFixed(2));
+          setFormTps('0.00');
+          setFormTvq('0.00');
+          setFormTaxMode('exempt');
+        }
+      }
+      triggerToast('Reçu analysé ! Vérifiez les champs avant d’enregistrer.');
+    } catch (err: any) {
+      const msg = err?.message || "Impossible d'analyser ce reçu.";
+      setReceiptOcrError(msg);
+      triggerToast(msg);
+    } finally {
+      setIsScanningReceipt(false);
+    }
+  };
+
+  const handleScanReceiptFile = async (e: React.ChangeEvent<HTMLInputElement>, autoOpenModal = false) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (autoOpenModal) {
+      openAddModal();
+    }
+    try {
+      const dataUrl = await prepareReceiptFile(file);
+      setFormReceiptUrl(dataUrl);
+      await runReceiptOcr(dataUrl);
+    } catch (err: any) {
+      const msg = err?.message || "Impossible de traiter ce reçu.";
+      setReceiptOcrError(msg);
+      triggerToast(msg);
+    }
   };
 
   const openEditModal = (expense: Expense, e?: React.MouseEvent) => {
@@ -295,6 +385,8 @@ export default function ExpensesPage({
     setFormPaymentMethod(expense.paymentMethod || 'Carte bancaire');
     setFormNotes(expense.notes || '');
     setFormReceiptUrl(expense.receiptUrl || '');
+    setReceiptOcrResult(null);
+    setReceiptOcrError(null);
     setShowModal(true);
   };
 
@@ -518,6 +610,31 @@ export default function ExpensesPage({
             {isListening ? <MicOff className="w-4 h-4 text-white" /> : <Mic className="w-4 h-4 text-purple-600" />}
             <span>{isListening ? (speechLang === 'fr-CA' ? 'Écoute en cours...' : 'Listening...') : (speechLang === 'fr-CA' ? 'Dictée Vocale' : 'Voice Input')}</span>
           </button>
+
+          <label
+            id="btn-scan-receipt-ocr-main"
+            className={`flex items-center justify-center gap-1.5 font-extrabold text-xs min-h-[40px] sm:min-h-0 py-2 px-3 rounded-xl border transition shadow-2xs ${
+              isScanningReceipt
+                ? 'bg-blue-50 text-blue-500 border-blue-200 cursor-wait'
+                : 'bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200 cursor-pointer'
+            }`}
+            title="Scanner un reçu ou une facture payée (OCR)"
+          >
+            {isScanningReceipt ? (
+              <Loader2 className="w-4 h-4 text-blue-600 animate-spin" />
+            ) : (
+              <Camera className="w-4 h-4 text-blue-600" />
+            )}
+            <span>{isScanningReceipt ? 'Analyse...' : 'Scanner un reçu (OCR)'}</span>
+            <input
+              type="file"
+              accept="image/*,.pdf"
+              capture="environment"
+              disabled={isScanningReceipt}
+              onChange={(e) => handleScanReceiptFile(e, true)}
+              className="hidden"
+            />
+          </label>
 
           <Button
             id="btn-add-expense-main"
@@ -958,6 +1075,122 @@ export default function ExpensesPage({
 
             <form onSubmit={handleFormSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden text-left">
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 space-y-3.5">
+                {/* Receipt OCR Quick Scan Bar */}
+                <div className="bg-slate-50 border border-dashed border-blue-200 rounded-xl p-3 space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center shrink-0">
+                        {isScanningReceipt ? (
+                          <Loader2 className="w-4 h-4 text-blue-600 animate-spin" />
+                        ) : (
+                          <Camera className="w-4 h-4 text-blue-600" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-xs font-bold text-slate-900 block">
+                          Remplissage automatique par reçu (OCR)
+                        </span>
+                        <span className="text-[10px] text-slate-500 font-medium block">
+                          Photo ou PDF de reçu payé pour préremplir fournisseur, date, taxes et total.
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {formReceiptUrl && !isScanningReceipt && (
+                        <button
+                          type="button"
+                          onClick={() => runReceiptOcr(formReceiptUrl)}
+                          className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-blue-400 text-[11px] font-bold text-slate-700 transition cursor-pointer"
+                        >
+                          Analyser
+                        </button>
+                      )}
+                      <label
+                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                          isScanningReceipt
+                            ? 'bg-slate-200 text-slate-500 cursor-wait'
+                            : 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer shadow-xs'
+                        }`}
+                      >
+                        {isScanningReceipt ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>Analyse...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>Scanner un reçu</span>
+                          </>
+                        )}
+                        <input
+                          type="file"
+                          accept="image/*,.pdf"
+                          capture="environment"
+                          disabled={isScanningReceipt}
+                          onChange={(e) => handleScanReceiptFile(e, false)}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {receiptOcrError && (
+                    <div className="flex items-start gap-2 rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-2 text-[11px] text-rose-800">
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                      <span>{receiptOcrError}</span>
+                    </div>
+                  )}
+
+                  {receiptOcrResult && !receiptOcrResult.receipt && (
+                    <div className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-2 text-[11px] text-amber-900">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        Ce document n’a pas été reconnu comme un reçu payé unique et lisible. Essayez une photo plus nette ou complétez les champs manuellement.
+                      </span>
+                    </div>
+                  )}
+
+                  {receiptOcrResult && receiptOcrResult.receipt && (
+                    <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-2 text-[11px] text-emerald-900 space-y-1">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>Données extraites — vérifiez les champs avant d’enregistrer.</span>
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-emerald-800">
+                        <span>Fournisseur : <strong>{receiptOcrResult.vendor || 'Non détecté'}</strong></span>
+                        <span>Date : <strong>{receiptOcrResult.date || 'Non détectée'}</strong></span>
+                        <span>
+                          Total :{' '}
+                          <strong>
+                            {receiptOcrResult.totalCents !== null
+                              ? `${(receiptOcrResult.totalCents / 100).toFixed(2)} ${receiptOcrResult.currency || ''}`.trim()
+                              : 'Non détecté'}
+                          </strong>
+                        </span>
+                        <span>
+                          Taxes :{' '}
+                          <strong>
+                            {receiptOcrResult.taxCents !== null
+                              ? `${(receiptOcrResult.taxCents / 100).toFixed(2)} ${receiptOcrResult.currency || ''}`.trim()
+                              : 'À vérifier'}
+                          </strong>
+                        </span>
+                      </div>
+                      {receiptOcrResult.currency && receiptOcrResult.currency !== 'CAD' && (
+                        <div className="text-[10px] text-amber-800 font-semibold">
+                          Attention : devise détectée ({receiptOcrResult.currency}) différente du CAD.
+                        </div>
+                      )}
+                      {receiptOcrResult.taxCents === null && receiptOcrResult.totalCents !== null && (
+                        <div className="text-[10px] text-amber-800 font-semibold">
+                          Taxes non clairement imprimées : le total a été placé en HT sans estimation.
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
                   <label className="text-[10px] font-bold text-secondary-500 uppercase tracking-wider">
@@ -1266,13 +1499,28 @@ export default function ExpensesPage({
                       <ImageIcon className="w-4 h-4 text-blue-600 shrink-0" />
                       <span className="font-bold text-slate-800 truncate">Reçu attaché</span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setFormReceiptUrl('')}
-                      className="text-red-600 font-bold hover:underline cursor-pointer"
-                    >
-                      Retirer
-                    </button>
+                    <div className="flex items-center gap-3">
+                      {!isScanningReceipt && (
+                        <button
+                          type="button"
+                          onClick={() => runReceiptOcr(formReceiptUrl)}
+                          className="text-blue-700 font-bold hover:underline cursor-pointer"
+                        >
+                          Analyser (OCR)
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormReceiptUrl('');
+                          setReceiptOcrResult(null);
+                          setReceiptOcrError(null);
+                        }}
+                        className="text-red-600 font-bold hover:underline cursor-pointer"
+                      >
+                        Retirer
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <label className="border-2 border-dashed border-secondary-200 hover:border-primary-400 bg-secondary-50/50 rounded-xl p-3.5 text-center cursor-pointer transition flex flex-col items-center justify-center gap-1.5">
