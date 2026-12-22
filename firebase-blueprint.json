@@ -23,6 +23,23 @@
       },
       "required": ["uid", "email", "role"]
     },
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "Validated contact and support requests submitted via the public Contact page",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 254 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 15, "maxLength": 4000 },
+        "privacyConsent": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["new", "in_progress", "resolved"] },
+        "source": { "type": "string", "enum": ["web_contact", "api_contact"] },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "name", "email", "subject", "message", "privacyConsent", "status", "source", "createdAt"]
+    },
     "Subscription": {
       "title": "Subscription",
       "description": "User billing subscription plan details",
@@ -356,6 +373,10 @@
     "/regionalSettings/{regionId}": {
       "schema": "RegionalSettings",
       "description": "Regional settings configuration"
+    },
+    "/contact_messages/{messageId}": {
+      "schema": "ContactMessage",
+      "description": "Write-only public contact submissions; read/update/delete restricted to admins"
     }
   }
 }

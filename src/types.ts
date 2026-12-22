@@ -164,6 +164,7 @@ export type ScreenId =
   | 'subscription_success'
   | 'subscription_cancel'
   | 'legal'
+  | 'contact'
   | 'admin';
 
 export type AlertType = 

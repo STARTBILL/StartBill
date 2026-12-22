@@ -83,6 +83,7 @@ import SubscriptionResultPage from './SubscriptionResultPage';
 import AdminDashboard from './AdminDashboard';
 import SettingsPage from './SettingsPage';
 import LegalPage from './LegalPage';
+import ContactPage from './ContactPage';
 import SessionLockModal from './SessionLockModal';
 import { canCreateInvoice, checkFeatureAccess, normalizeUserPlan, getFreeTrialInfo, UserPlan } from '../lib/planAccess';
 import { ConfirmModal } from './ui/ConfirmModal';
@@ -435,6 +436,12 @@ export default function DeviceSimulator({
 
   const lastActivityRef = useRef<number>(Date.now());
 
+  const [legalDocId, setLegalDocId] = useState<string>('politique-confidentialite');
+  const openLegalDoc = React.useCallback((docId: string) => {
+    setLegalDocId(docId);
+    setScreen('legal');
+  }, [setScreen]);
+
   const handleLockSession = React.useCallback(() => {
     setIsSessionLocked(true);
     try {
@@ -454,7 +461,7 @@ export default function DeviceSimulator({
 
   // Inactivity tracking effect (1 minute limit)
   useEffect(() => {
-    const isExemptScreen = currentScreen === 'landing' || currentScreen === 'login';
+    const isExemptScreen = currentScreen === 'landing' || currentScreen === 'login' || currentScreen === 'contact';
 
     if (!isAuthenticated || isExemptScreen || isSessionLocked) {
       return;
@@ -1651,6 +1658,7 @@ export default function DeviceSimulator({
     'landing', 
     'choose_region', 
     'login', 
+    'contact',
     'company_setup', 
     'welcome_dashboard'
   ].includes(currentScreen);
@@ -1769,7 +1777,8 @@ export default function DeviceSimulator({
                  currentScreen === 'financial_alerts' ? 'Alertes & Trésorerie' :
                  currentScreen === 'pricing' ? 'Forfaits & Abonnements' :
                  currentScreen === 'settings' ? 'Paramètres & Configuration' :
-                 currentScreen === 'legal' ? 'Centre Juridique & Conformité RGPD' :
+                 currentScreen === 'legal' ? 'Centre Juridique & Conformité Loi 25' :
+                 currentScreen === 'contact' ? 'Contact & Support' :
                  currentScreen === 'admin' ? 'Super Administration' :
                  currentScreen === 'notifications' ? 'Centre de Notifications' :
                  'Espace Professionnel'}
@@ -3729,6 +3738,18 @@ export default function DeviceSimulator({
             }}
             currentRegionId={currentRegion}
             triggerToast={triggerToast}
+            onOpenLegalDoc={openLegalDoc}
+          />
+        )}
+
+        {/* ======================================= */}
+        {/* SCREEN: CONTACT & SUPPORT */}
+        {/* ======================================= */}
+        {currentScreen === 'contact' && (
+          <ContactPage
+            setScreen={setScreen}
+            onOpenLegalDoc={openLegalDoc}
+            triggerToast={triggerToast}
           />
         )}
 
@@ -3801,6 +3822,7 @@ export default function DeviceSimulator({
             <LegalPage
               setScreen={setScreen}
               triggerToast={triggerToast}
+              initialDocId={legalDocId}
             />
           </div>
         )}
@@ -4883,7 +4905,7 @@ export default function DeviceSimulator({
               </p>
             </div>
 
-            <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-100 rounded-2xl p-4 flex justify-between items-center">
+            <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex justify-between items-center">
               <div>
                 <span className="text-xs font-black text-slate-500 uppercase tracking-widest block">
                   {isTargetingPro ? 'Forfait Pro' : 'Forfait Start'}
@@ -4892,8 +4914,8 @@ export default function DeviceSimulator({
                   {isTargetingPro ? '30,00 $' : '15,00 $'} <span className="text-xs text-slate-500 font-bold">CAD/mois</span>
                 </span>
               </div>
-              <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-full uppercase tracking-wider">
-                Essai de 14 jours gratuit
+              <span className="text-[10px] font-bold text-blue-800 bg-white border border-blue-200 px-2.5 py-1 rounded-md">
+                Essai de 5 jours gratuit
               </span>
             </div>
 

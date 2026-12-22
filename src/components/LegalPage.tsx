@@ -39,6 +39,12 @@ export const LegalPage: React.FC<LegalPageProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [copied, setCopied] = useState<boolean>(false);
 
+  React.useEffect(() => {
+    if (initialDocId) {
+      setSelectedDocId(initialDocId);
+    }
+  }, [initialDocId]);
+
   const activeDoc: LegalDocument = useMemo(() => {
     return LEGAL_DOCUMENTS.find(d => d.id === selectedDocId) || LEGAL_DOCUMENTS[0];
   }, [selectedDocId]);
@@ -210,7 +216,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                   onClick={() => setSelectedDocId(doc.id)}
                   className={`w-full text-left p-3.5 transition flex items-start gap-3 cursor-pointer ${
                     isSelected
-                      ? 'bg-blue-50/90 border-l-4 border-blue-600 text-blue-900'
+                      ? 'bg-blue-50 text-blue-900 ring-1 ring-inset ring-blue-200'
                       : 'hover:bg-slate-100 text-slate-700'
                   }`}
                 >
@@ -358,7 +364,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
             </div>
 
             {/* DPO Box */}
-            <div className="p-4 rounded-xl bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200/80 text-xs space-y-2">
+            <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-xs space-y-2">
               <div className="flex items-center gap-2 font-bold text-blue-900">
                 <ShieldCheck className="w-4 h-4 text-blue-600" />
                 <span>Délégué à la Protection des Données (DPO) & Droits des personnes</span>

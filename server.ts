@@ -511,6 +511,7 @@ const webhookRateLimiter = createRateLimiter('stripe_webhook', 120, 60_000, 'ip'
 const adminRateLimiter = createRateLimiter('admin', 30, 60_000, 'actor');
 const stripeRateLimiter = createRateLimiter('stripe', 20, 60_000, 'actor');
 const ocrRateLimiter = createRateLimiter('receipt_ocr', 12, 60_000, 'actor');
+const contactRateLimiter = createRateLimiter('contact_form', 5, 10 * 60_000, 'ip');
 
 // -------------------------------------------------------------
 // 1. STRIPE WEBHOOK (Raw body parser + Fail-Closed Signature & Replay Protection)
@@ -820,6 +821,24 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      "base-uri 'self'",
+      "object-src 'none'",
+      "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.run.app",
+      "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://js.stripe.com https://apis.google.com",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' https://fonts.gstatic.com data:",
+      "img-src 'self' data: blob: https:",
+      "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.gstatic.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://api.stripe.com https://www.googletagmanager.com https://www.google-analytics.com https://*.startbill.ca https://*.run.app",
+      "frame-src 'self' https://js.stripe.com https://hooks.stripe.com https://*.firebaseapp.com https://accounts.google.com",
+    ].join('; ')
+  );
+  if (process.env.NODE_ENV === 'production' || req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
+  }
 
   if (req.method === 'OPTIONS') {
     res.sendStatus(204);
@@ -2085,6 +2104,83 @@ app.post(
     }
   }
 );
+
+// -------------------------------------------------------------
+// 5C. PUBLIC CONTACT FORM SUBMISSION (Stored in Firestore)
+// -------------------------------------------------------------
+app.post('/api/contact', contactRateLimiter, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+
+    // Honeypot anti-spam trap (hidden field must remain empty)
+    const websiteTrap = typeof body.website === 'string' ? body.website.trim() : '';
+    if (websiteTrap) {
+      res.status(200).json({ success: true, referenceId: 'MSG-RECEIVED' });
+      return;
+    }
+
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const subject = typeof body.subject === 'string' ? body.subject.trim() : '';
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    const privacyConsent = body.privacyConsent === true;
+
+    if (name.length < 2 || name.length > 120) {
+      res.status(400).json({ success: false, error: 'Le nom doit contenir entre 2 et 120 caractères.' });
+      return;
+    }
+    if (email.length < 5 || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ success: false, error: 'Adresse courriel invalide.' });
+      return;
+    }
+    if (subject.length < 2 || subject.length > 160) {
+      res.status(400).json({ success: false, error: 'Veuillez sélectionner un sujet valide.' });
+      return;
+    }
+    if (message.length < 15 || message.length > 4000) {
+      res.status(400).json({ success: false, error: 'Le message doit contenir entre 15 et 4 000 caractères.' });
+      return;
+    }
+    if (!privacyConsent) {
+      res.status(400).json({
+        success: false,
+        error: 'Le consentement à la Politique de confidentialité (Loi 25) est requis.',
+      });
+      return;
+    }
+
+    const randomSuffix = Math.random().toString(36).slice(2, 8).toUpperCase();
+    const referenceId = `MSG-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${randomSuffix}`;
+    const record = {
+      id: referenceId,
+      name,
+      email,
+      subject,
+      message,
+      privacyConsent: true,
+      status: 'new',
+      source: 'api_contact',
+      createdAt: new Date().toISOString(),
+    };
+
+    if (!db) {
+      res.status(503).json({
+        success: false,
+        error: "Le service de messagerie n'est pas disponible pour le moment. Écris à contact.startbill@gmail.com.",
+      });
+      return;
+    }
+
+    await setDoc(doc(db, 'contact_messages', referenceId), record);
+    res.status(201).json({ success: true, referenceId });
+  } catch (err: any) {
+    console.error('[Contact API] Failed to persist contact message:', err);
+    res.status(500).json({
+      success: false,
+      error: "Impossible d'enregistrer ta demande pour le moment. Réessaie ou écris à contact.startbill@gmail.com.",
+    });
+  }
+});
 
 // Ensure all /api errors always return JSON (never HTML error pages)
 app.use('/api', (err: any, _req: Request, res: Response, _next: NextFunction) => {

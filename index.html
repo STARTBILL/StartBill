@@ -1,31 +1,165 @@
 <!doctype html>
-<html lang="fr">
+<html lang="fr-CA">
   <head>
-    <!-- Google tag (gtag.js) -->
-    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-W3GX73QB"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-    </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/startbill-icon.svg" />
-    <title>StartBill - Ton assistant financier | Facturation & Comptabilité</title>
-    <meta name="description" content="StartBill - Ton assistant financier. Plateforme de facturation, comptabilité et déclarations fiscales pour le Canada, l'Afrique et l'international." />
-    <meta property="og:title" content="StartBill - Ton assistant financier" />
+
+    <title>StartBill – Facturation &amp; taxes canadiennes (TPS/TVQ/TVH)</title>
+    <meta
+      name="description"
+      content="Crée tes factures conformes au Canada, calcule la TPS/TVQ/TVH, suis tes dépenses et prépare tes rapports ARC et Revenu Québec. Conforme Loi 25."
+    />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#2563EB" />
+
     <link rel="canonical" href="https://startbill.ca/" />
-    <meta property="og:url" content="https://startbill.ca/" />
-    <meta property="og:image" content="/startbill-logo.svg" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="StartBill - Ton assistant financier" />
-    <meta name="twitter:description" content="Plateforme cloud de facturation, conformité fiscale et gestion comptable pour entrepreneurs." />
-    <meta name="twitter:image" content="/startbill-logo.svg" />
+    <link rel="alternate" hreflang="fr-CA" href="https://startbill.ca/" />
     <link rel="manifest" href="/manifest.json" />
+
+    <!-- OpenGraph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="fr_CA" />
+    <meta property="og:site_name" content="StartBill" />
+    <meta property="og:title" content="StartBill – Facturation &amp; taxes canadiennes (TPS/TVQ/TVH)" />
+    <meta
+      property="og:description"
+      content="Crée tes factures conformes au Canada, calcule la TPS/TVQ/TVH, suis tes dépenses et prépare tes rapports ARC et Revenu Québec. Conforme Loi 25."
+    />
+    <meta property="og:url" content="https://startbill.ca/" />
+    <meta property="og:image" content="https://startbill.ca/startbill-logo.svg" />
+    <meta property="og:image:alt" content="Logo StartBill — Ton assistant financier au Canada" />
+
+    <!-- Twitter / X Cards -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="StartBill – Facturation &amp; taxes canadiennes (TPS/TVQ/TVH)" />
+    <meta
+      name="twitter:description"
+      content="Facturation en CAD, calcul TPS/TVQ/TVH, Virement Interac et Stripe, préparation ARC et Revenu Québec. Conforme Loi 25."
+    />
+    <meta name="twitter:image" content="https://startbill.ca/startbill-logo.svg" />
+
+    <!-- Google Consent Mode v2 (Loi 25 : refus par défaut avant consentement explicite) -->
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('consent', 'default', {
+        ad_storage: 'denied',
+        ad_user_data: 'denied',
+        ad_personalization: 'denied',
+        analytics_storage: 'denied',
+        functionality_storage: 'denied',
+        security_storage: 'granted',
+        wait_for_update: 500
+      });
+      try {
+        var savedConsent = JSON.parse(localStorage.getItem('startbill_cookie_consent') || 'null');
+        if (savedConsent && typeof savedConsent === 'object') {
+          gtag('consent', 'update', {
+            analytics_storage: savedConsent.analytics ? 'granted' : 'denied',
+            functionality_storage: savedConsent.functional ? 'granted' : 'denied'
+          });
+        }
+      } catch (e) {}
+      gtag('js', new Date());
+    </script>
+    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-W3GX73QB"></script>
+
+    <!-- Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://startbill.ca/#organization",
+            "name": "STARTBILL INC.",
+            "alternateName": "StartBill",
+            "url": "https://startbill.ca/",
+            "logo": "https://startbill.ca/startbill-logo.svg",
+            "email": "contact.startbill@gmail.com",
+            "address": {
+              "@type": "PostalAddress",
+              "streetAddress": "6-2160 Highway 7, suite 653",
+              "addressLocality": "Vaughan",
+              "addressRegion": "ON",
+              "postalCode": "L4K 1W6",
+              "addressCountry": "CA"
+            },
+            "areaServed": {
+              "@type": "Country",
+              "name": "Canada"
+            }
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://startbill.ca/#software",
+            "name": "StartBill",
+            "url": "https://startbill.ca/",
+            "applicationCategory": "BusinessApplication",
+            "operatingSystem": "Web",
+            "inLanguage": "fr-CA",
+            "description": "Assistant de facturation, suivi des dépenses et préparation des taxes canadiennes (TPS/TVQ/TVH) pour travailleurs autonomes, consultants et PME au Canada.",
+            "publisher": {
+              "@id": "https://startbill.ca/#organization"
+            },
+            "offers": [
+              {
+                "@type": "Offer",
+                "name": "Gratuit",
+                "price": "0",
+                "priceCurrency": "CAD"
+              },
+              {
+                "@type": "Offer",
+                "name": "Start",
+                "price": "15",
+                "priceCurrency": "CAD"
+              },
+              {
+                "@type": "Offer",
+                "name": "Pro",
+                "price": "30",
+                "priceCurrency": "CAD"
+              }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "https://startbill.ca/#faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Comment StartBill calcule-t-il la TPS, la TVQ et la TVH ?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "StartBill applique les taux de la province fiscale choisie sur la facture (par exemple 5 % de TPS et 9,975 % de TVQ au Québec, ou la TVH de 13 % à 15 % selon la province), affiche chaque taxe séparément sur le PDF et cumule les taxes perçues et payées pour tes rapports trimestriels ou annuels."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Quels modes d'encaissement canadiens sont pris en charge ?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Tu peux suivre tes encaissements en dollars canadiens (CAD) par Virement Interac, virement bancaire et carte de crédit via Stripe."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Comment StartBill respecte-t-il la Loi 25 du Québec ?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Les traceurs non essentiels sont désactivés par défaut jusqu'à ton consentement explicite. La plateforme désigne un responsable de la protection des renseignements personnels et publie une politique de confidentialité détaillée accessible depuis le pied de page."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

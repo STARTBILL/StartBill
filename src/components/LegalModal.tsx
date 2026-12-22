@@ -13,7 +13,6 @@ import {
   CheckCircle2,
   Lock,
   ChevronRight,
-  Sparkles,
   Info
 } from 'lucide-react';
 import {
@@ -99,8 +98,13 @@ export const LegalModal: React.FC<LegalModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 md:p-6 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-6xl h-[92vh] max-h-[900px] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden text-slate-800">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="legal-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 md:p-6 bg-slate-950/75"
+    >
+      <div className="relative w-full max-w-6xl h-[92vh] max-h-[900px] bg-white rounded-xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden text-slate-800">
         
         {/* Top Header Bar */}
         <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800 shrink-0">
@@ -117,8 +121,8 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                   Version officielle du {activeDoc.versionDate}
                 </span>
               </div>
-              <h2 className="text-base sm:text-lg font-black text-white">
-                {LEGAL_COMPANY_INFO.name} — Documentation Conforme RGPD & Loi 25
+              <h2 id="legal-modal-title" className="text-base sm:text-lg font-bold text-white">
+                {LEGAL_COMPANY_INFO.name} — Documentation Conforme RGPD &amp; Loi 25
               </h2>
             </div>
           </div>
@@ -229,9 +233,9 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                   <button
                     key={doc.id}
                     onClick={() => setSelectedDocId(doc.id)}
-                    className={`w-full text-left p-3.5 transition-all flex items-start gap-3 ${
+                    className={`w-full text-left p-3.5 transition-colors flex items-start gap-3 ${
                       isSelected
-                        ? 'bg-blue-50/90 border-l-4 border-blue-600 text-blue-900 shadow-xs'
+                        ? 'bg-blue-50 text-blue-900 ring-1 ring-inset ring-blue-200'
                         : 'hover:bg-slate-100/80 text-slate-700'
                     }`}
                   >
@@ -252,8 +256,8 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                             doc.category === 'rgpd_privacy'
                               ? 'bg-emerald-100 text-emerald-800'
                               : doc.category === 'terms_contracts'
-                              ? 'bg-indigo-100 text-indigo-800'
-                              : 'bg-amber-100 text-amber-800'
+                              ? 'bg-blue-100 text-blue-800'
+                              : 'bg-slate-200 text-slate-800'
                           }`}
                         >
                           {doc.docNumber}
@@ -393,7 +397,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
               </div>
 
               {/* DPO & Contact Notice Box */}
-              <div className="p-4 rounded-xl bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200/80 text-xs space-y-2">
+              <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-xs space-y-2">
                 <div className="flex items-center gap-2 font-bold text-blue-900">
                   <ShieldCheck className="w-4 h-4 text-blue-600" />
                   <span>Délégué à la Protection des Données (DPO) & Exercice de vos droits</span>

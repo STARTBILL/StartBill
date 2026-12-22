@@ -829,7 +829,7 @@ export default function App() {
     <ErrorBoundary>
       <AuthProvider>
         <RegionalProvider>
-          <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans select-none selection:bg-blue-500/30 selection:text-white" data-scope={activeScope}>
+          <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans selection:bg-blue-600/20 selection:text-slate-900" data-scope={activeScope}>
             <DeviceSimulator
               invoices={invoices}
               expenses={expenses}

@@ -84,17 +84,17 @@ export const STRIPE_PLANS = [
     priceCADYearlyTotal: 144,
     currency: 'CAD',
     intervalLabel: '/ mois',
-    trialDays: 14,
+    trialDays: 5,
     features: [
       'Facturation PDF illimitée conforme (TPS/TVQ/TVH)',
       'Clients, produits et dépenses illimités',
       'Encaissement CAD (Interac, virement, cartes Stripe)',
       'Envoi WhatsApp, SMS et relances courriel automatiques',
-      'Essai gratuit de 14 jours sans engagement',
+      'Essai gratuit de 5 jours sans engagement',
     ],
     featureMatrix: [
       { label: 'Factures', value: 'Illimité', included: true },
-      { label: 'Période d’essai', value: '14 jours sans engagement', included: true },
+      { label: 'Période d’essai', value: '5 jours sans engagement', included: true },
       { label: 'Clients', value: 'Illimité', included: true },
       { label: 'Produits', value: 'Illimité', included: true },
       { label: 'Dépenses', value: 'Illimité', included: true },
@@ -113,7 +113,7 @@ export const STRIPE_PLANS = [
     id: 'pro',
     aliases: ['founding_100', 'growth'],
     name: 'Pro',
-    badge: 'Tout-en-un Pro',
+    badge: 'Complet Pro',
     popular: false,
     description: 'Solution complète pour PME canadiennes : taxes ARC/RQ, rapports et IA.',
     // TODO: Remplacer par vos véritables Price ID Stripe (CAD) :
@@ -124,7 +124,7 @@ export const STRIPE_PLANS = [
     priceCADYearlyTotal: 288,
     currency: 'CAD',
     intervalLabel: '/ mois',
-    trialDays: 14,
+    trialDays: 5,
     features: [
       'Tout le forfait Start inclus',
       'Rapports trimestriels/annuels ARC & Revenu Québec',
@@ -134,7 +134,7 @@ export const STRIPE_PLANS = [
     ],
     featureMatrix: [
       { label: 'Factures', value: 'Illimité', included: true },
-      { label: 'Période d’essai', value: '14 jours sans engagement', included: true },
+      { label: 'Période d’essai', value: '5 jours sans engagement', included: true },
       { label: 'Clients', value: 'Illimité', included: true },
       { label: 'Produits', value: 'Illimité', included: true },
       { label: 'Dépenses', value: 'Illimité', included: true },

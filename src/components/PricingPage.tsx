@@ -3,7 +3,6 @@ import {
   Check, 
   X, 
   Zap, 
-  Sparkles, 
   ShieldCheck, 
   HelpCircle, 
   ChevronDown, 
@@ -246,7 +245,7 @@ export const PricingPage: React.FC<PricingPageProps> = ({
     {
       id: 'pro' as const,
       name: proPlanCfg?.name || 'Pro',
-      badge: proPlanCfg?.badge || 'Tout-en-un Pro',
+      badge: proPlanCfg?.badge || 'Complet Pro',
       popular: false,
       price: proMonthlyPrice,
       currencyDisplay: currentPricing.currency,
@@ -274,8 +273,8 @@ export const PricingPage: React.FC<PricingPageProps> = ({
         : 'Nous acceptons les cartes de crédit (Visa, MasterCard, Amex) ainsi que les prélèvements et virements bancaires.'
     },
     {
-      question: 'Y a-t-il une période d’essai sans risque ?',
-      answer: 'Absolument ! Les plans Start et Pro incluent 14 jours d’essai gratuit sans carte de crédit requise. Vous ne payez que si vous décidez de continuer.'
+      question: 'Y a-t-il une période d’essai sans carte de crédit ?',
+      answer: 'Oui. Le forfait Gratuit inclut clients, produits et dépenses illimités ainsi que 5 jours de factures illimitées sans carte de crédit requise. Tu ne paies que si tu choisis un forfait Start ou Pro.'
     }
   ];
 
@@ -295,10 +294,9 @@ export const PricingPage: React.FC<PricingPageProps> = ({
           <StartBillLogo variant="horizontal" size="md" showTagline={true} />
         </div>
 
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-xs font-black">
-          <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-          <span>Tarification transparente & sans frais cachés</span>
-        </div>
+        <p className="text-xs font-semibold text-blue-700 tracking-wide">
+          Tarification transparente en CAD · Sans frais cachés
+        </p>
 
         <h1 className="text-2xl sm:text-4xl font-black text-slate-900 tracking-tight">
           Des forfaits simples adaptés à votre croissance
@@ -326,13 +324,13 @@ export const PricingPage: React.FC<PricingPageProps> = ({
 
         {/* 5-Day Free Trial Notice Banner */}
         <div className="pt-2 max-w-xl mx-auto">
-          <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-blue-50 border border-emerald-200 rounded-2xl p-3.5 text-center shadow-2xs">
-            <span className="inline-flex items-center gap-1.5 text-xs font-black text-emerald-800">
-              <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Version Gratuite : Produits, Dépenses &amp; Clients illimités + 5 jours de factures illimitées !</span>
+          <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5 text-center">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-900">
+              <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 shrink-0" aria-hidden="true" />
+              <span>Version Gratuite : Produits, Dépenses et Clients illimités + 5 jours de factures illimitées</span>
             </span>
-            <p className="text-[11px] text-emerald-700/90 mt-0.5 font-medium">
-              Créez autant de produits, dépenses, clients et factures que nécessaire pour tester StartBill sans restriction.
+            <p className="text-[11px] text-slate-600 mt-0.5 font-medium">
+              Crée tes produits, dépenses, clients et factures pour évaluer StartBill sur tes vrais dossiers.
             </p>
           </div>
         </div>
@@ -566,41 +564,41 @@ export const PricingPage: React.FC<PricingPageProps> = ({
             <div className="text-xs font-bold text-blue-400 uppercase tracking-wider">Pourquoi StartBill Pro ?</div>
             <h3 className="text-xl font-black text-white mt-1">Conformité fiscale & Automatisation Totale</h3>
           </div>
-          <div className="flex items-center gap-2 text-xs font-bold bg-slate-800 text-slate-300 px-3 py-1.5 rounded-xl border border-slate-700">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span>Garantie 100% Satisfait ou Remboursé</span>
+          <div className="flex items-center gap-2 text-xs font-semibold bg-slate-800 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700">
+            <ShieldCheck className="w-4 h-4 text-blue-400" aria-hidden="true" />
+            <span>Résiliation en 1 clic, sans engagement</span>
           </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
           <div className="space-y-1.5">
-            <div className="text-emerald-400 font-extrabold text-sm flex items-center gap-1.5">
-              <Zap className="w-4 h-4" /> {FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Relances WhatsApp & SMS' : 'Relances Automatisées'}
+            <div className="text-blue-300 font-bold text-sm flex items-center gap-1.5">
+              <Zap className="w-4 h-4" aria-hidden="true" /> {FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Relances WhatsApp & SMS' : 'Relances par courriel'}
             </div>
-            <p className="text-xs text-slate-400 leading-relaxed font-medium">
+            <p className="text-xs text-slate-300 leading-relaxed">
               {FEATURE_FLAGS.MULTI_REGION_ENABLED
-                ? 'Réduisez vos retards de paiement jusqu’à 70% grâce aux rappels automatisés adaptés à l’Afrique et Haïti.'
-                : 'Réduisez vos retards de paiement grâce aux rappels courriel automatisés et au suivi des échéances en temps réel.'}
+                ? 'Suis tes échéances et envoie tes rappels clients par WhatsApp, SMS ou courriel.'
+                : 'Envoie des rappels courriel avant et après échéance et garde une vue claire sur tes soldes ouverts.'}
             </p>
           </div>
 
           <div className="space-y-1.5">
-            <div className="text-blue-400 font-extrabold text-sm flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4" /> Rapport TPS/TVQ/TVH (Canada)
+            <div className="text-blue-300 font-bold text-sm flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4" aria-hidden="true" /> Rapport TPS/TVQ/TVH (Canada)
             </div>
-            <p className="text-xs text-slate-400 leading-relaxed font-medium">
-              Calcul précis et déclaration simplifiée pour les rapports trimestriels Revenu Québec / ARC sans casse-tête.
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Calcul ventilé et sommaire trimestriel prêt pour ta déclaration auprès de Revenu Québec ou de l’ARC.
             </p>
           </div>
 
           <div className="space-y-1.5">
-            <div className="text-purple-400 font-extrabold text-sm flex items-center gap-1.5">
-              <CreditCard className="w-4 h-4" /> {FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Paiements Mobile Money' : 'Encaissements CAD & Stripe'}
+            <div className="text-blue-300 font-bold text-sm flex items-center gap-1.5">
+              <CreditCard className="w-4 h-4" aria-hidden="true" /> {FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Paiements Mobile Money' : 'Encaissements CAD & Stripe'}
             </div>
-            <p className="text-xs text-slate-400 leading-relaxed font-medium">
+            <p className="text-xs text-slate-300 leading-relaxed">
               {FEATURE_FLAGS.MULTI_REGION_ENABLED
-                ? 'Proposez Orange Money, Wave, MTN et MonCash directement sur vos factures avec validation instantanée.'
-                : 'Proposez le Virement Interac et les cartes de crédit Stripe directement sur vos factures avec suivi automatique.'}
+                ? 'Propose Orange Money, Wave, MTN et MonCash directement sur tes factures.'
+                : 'Propose le Virement Interac et les cartes de crédit Stripe directement sur tes factures.'}
             </p>
           </div>
         </div>
@@ -622,8 +620,10 @@ export const PricingPage: React.FC<PricingPageProps> = ({
                 className="border border-slate-200 rounded-xl overflow-hidden transition"
               >
                 <button
+                  type="button"
+                  aria-expanded={isOpen}
                   onClick={() => setOpenFaq(isOpen ? null : idx)}
-                  className="w-full px-4 py-3.5 text-left text-xs font-black text-slate-900 bg-slate-50 hover:bg-slate-100 flex items-center justify-between gap-3 cursor-pointer"
+                  className="w-full px-4 py-3.5 text-left text-xs font-semibold text-slate-900 bg-slate-50 hover:bg-slate-100 flex items-center justify-between gap-3 cursor-pointer"
                 >
                   <span className="flex items-center gap-2">
                     <HelpCircle className="w-4 h-4 text-blue-600 shrink-0" />

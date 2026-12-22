@@ -299,6 +299,21 @@ service cloud.firestore {
         isOptRegion(data);
     }
 
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'subject', 'message', 'privacyConsent', 'status', 'source', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'name', 'email', 'subject', 'message', 'privacyConsent', 'status', 'source', 'createdAt']) &&
+        data.id is string && isValidId(data.id) && data.id.size() <= 64 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 254 &&
+        data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 160 &&
+        data.message is string && data.message.size() >= 15 && data.message.size() <= 4000 &&
+        data.privacyConsent is bool && data.privacyConsent == true &&
+        data.status == 'new' &&
+        data.source in ['web_contact', 'api_contact'] &&
+        data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 40;
+    }
+
     // Users collection: strict anti-privilege-escalation & PII isolation
     match /users/{userId} {
       allow get: if isValidId(userId) && (isAdmin() || isUserSelf(userId));
@@ -606,6 +621,19 @@ service cloud.firestore {
     match /system_config/{configId} {
       allow read: if isAuthenticated();
       allow write: if isAdmin();
+    }
+
+    // Contact messages: validated create-only dropbox for public submissions; strictly admin-only read/update/delete (Loi 25 PII protection)
+    match /contact_messages/{messageId} {
+      allow get: if isValidId(messageId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(messageId) &&
+        isValidContactMessage(incoming()) &&
+        incoming().id == messageId;
+      allow update: if isValidId(messageId) && isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+        incoming().status in ['new', 'in_progress', 'resolved'];
+      allow delete: if isValidId(messageId) && isAdmin();
     }
 
     // Test connection collection (read-only health check for 'connection' doc)

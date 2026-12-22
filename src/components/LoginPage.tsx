@@ -5,7 +5,6 @@ import {
   AlertCircle, 
   Check, 
   ShieldCheck, 
-  Sparkles,
   ArrowRight,
   ChevronLeft,
   CheckCircle2,
@@ -13,8 +12,7 @@ import {
   User,
   Building2,
   Zap,
-  Globe,
-  Star
+  Globe
 } from 'lucide-react';
 import { ScreenId } from '../types';
 import { useRegional } from '../context/RegionalContext';
@@ -301,7 +299,7 @@ export default function LoginPage({
         <div className="bg-white rounded-3xl shadow-xl border border-slate-200/80 overflow-hidden grid grid-cols-1 lg:grid-cols-12">
           
           {/* Left Column: Branding (Desktop) */}
-          <div className="hidden lg:flex lg:col-span-5 bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-8 lg:p-10 flex-col justify-between relative overflow-hidden">
+          <div className="hidden lg:flex lg:col-span-5 bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 text-white p-8 lg:p-10 flex-col justify-between relative overflow-hidden">
             <div className="absolute top-0 right-0 w-64 h-64 bg-blue-500/10 rounded-full blur-3xl pointer-events-none"></div>
 
             <div className="relative z-10 space-y-6">
@@ -333,23 +331,23 @@ export default function LoginPage({
                     <CheckCircle2 className="w-4 h-4" strokeWidth={1.75} />
                   </div>
                   <div>
-                    <div className="text-xs font-bold text-white">Facturation professionnelle en 30s</div>
-                    <div className="text-[11px] text-slate-400">Export PDF conforme et envoi en 1 clic</div>
+                    <div className="text-xs font-bold text-white">Facturation PDF structurée</div>
+                    <div className="text-[11px] text-slate-300">Mentions légales, numéros TPS/TVQ et envoi par courriel</div>
                   </div>
                 </div>
 
                 <div className="flex items-start gap-3">
-                  <div className="w-6 h-6 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <div className="w-6 h-6 rounded-lg bg-blue-500/20 text-blue-300 flex items-center justify-center shrink-0 mt-0.5">
                     <CheckCircle2 className="w-4 h-4" strokeWidth={1.75} />
                   </div>
                   <div>
-                    <div className="text-xs font-bold text-white">Calcul automatique des taxes</div>
-                    <div className="text-[11px] text-slate-400">Conforme TPS/TVQ/TVA selon votre région</div>
+                    <div className="text-xs font-bold text-white">Calcul des taxes par province</div>
+                    <div className="text-[11px] text-slate-300">Ventilation TPS/TVQ/TVH selon la province sélectionnée</div>
                   </div>
                 </div>
 
                 <div className="flex items-start gap-3">
-                  <div className="w-6 h-6 rounded-lg bg-purple-500/20 text-purple-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <div className="w-6 h-6 rounded-lg bg-blue-500/20 text-blue-300 flex items-center justify-center shrink-0 mt-0.5">
                     <CheckCircle2 className="w-4 h-4" strokeWidth={1.75} />
                   </div>
                   <div>
@@ -366,21 +364,15 @@ export default function LoginPage({
               </div>
             </div>
 
-            {/* Testimonial */}
+            {/* Compliance Commitment (replaces unattributed testimonial) */}
             <div className="relative z-10 pt-6 border-t border-slate-800 space-y-2">
-              <div className="flex items-center gap-1 text-amber-400">
-                <Star className="w-3.5 h-3.5 fill-amber-400" />
-                <Star className="w-3.5 h-3.5 fill-amber-400" />
-                <Star className="w-3.5 h-3.5 fill-amber-400" />
-                <Star className="w-3.5 h-3.5 fill-amber-400" />
-                <Star className="w-3.5 h-3.5 fill-amber-400" />
+              <div className="flex items-center gap-2 text-blue-300 text-xs font-semibold">
+                <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Engagements de sécurité &amp; Loi 25</span>
               </div>
-              <p className="text-[11px] text-slate-300 italic">
-                « StartBill m'évite les erreurs de taxes et me fait gagner 3 heures chaque semaine. Indispensable ! »
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                Données cloisonnées par compte utilisateur, paiements traités par Stripe et gestion transparente des témoins conformément à la Loi 25.
               </p>
-              <div className="text-[10px] text-slate-400 font-semibold">
-                — Julie D., Consultante indépendante
-              </div>
             </div>
           </div>
 
@@ -454,7 +446,7 @@ export default function LoginPage({
             {isAlreadyLoggedIn && (
               <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-xs animate-in fade-in">
                 <div className="flex items-center gap-2">
-                  <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
                   <div>
                     <span className="font-bold text-emerald-950 block">Session active détectée</span>
                     <span className="text-[11px] text-emerald-700 font-mono">{effectiveUser?.email}</span>
