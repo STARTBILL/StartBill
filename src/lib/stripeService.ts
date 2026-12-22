@@ -255,23 +255,58 @@ export async function startStripeCheckout(params: CheckoutSessionParams): Promis
   }
 }
 
-export async function openBillingPortal(customerId: string): Promise<{ success: boolean; error?: string }> {
+export interface StripeSubscriptionStatus {
+  success: boolean;
+  isActive: boolean;
+  plan: 'free' | 'start' | 'pro';
+  status: 'active' | 'trialing' | 'past_due' | 'canceled' | 'inactive';
+  stripeCustomerId: string | null;
+  stripeSubscriptionId: string | null;
+  stripePriceId: string | null;
+  planInterval: 'monthly' | 'yearly' | null;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  source: 'webhook' | 'stripe_api' | 'firestore' | 'none';
+  updatedAt: string | null;
+  error?: string;
+}
+
+export async function fetchSubscriptionStatus(): Promise<StripeSubscriptionStatus | null> {
+  try {
+    const headers = await getAuthHeaders();
+    const res = await fetch('/api/stripe/subscription-status', {
+      method: 'GET',
+      headers,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data as StripeSubscriptionStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function openBillingPortal(customerId?: string): Promise<{ success: boolean; error?: string }> {
   try {
     const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+    const body = customerId && customerId.trim() ? { customerId: customerId.trim() } : {};
     const res = await fetch('/api/stripe/create-portal-session', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ customerId }),
+      body: JSON.stringify(body),
     });
 
     const data = await res.json();
+    if (!res.ok) {
+      return { success: false, error: data.error || 'Impossible d’ouvrir le portail de facturation Stripe.' };
+    }
     if (data.url && isSafeStripeRedirectUrl(data.url)) {
       window.location.href = data.url;
       return { success: true };
     }
-    return { success: false, error: data.error || 'URL portail client invalide ou refusée' };
+    return { success: false, error: data.error || 'URL portail client invalide ou refusée.' };
   } catch (err: any) {
-    return { success: false, error: err.message };
+    return { success: false, error: err.message || 'Impossible de joindre le portail de facturation Stripe.' };
   }
 }
 
@@ -305,6 +340,10 @@ export interface VerifiedCheckoutResult {
   alreadyCredited?: boolean;
   mode?: 'subscription' | 'payment';
   planId?: 'start' | 'pro';
+  status?: 'active' | 'trialing' | 'past_due' | 'canceled' | 'inactive';
+  planInterval?: 'monthly' | 'yearly';
+  currentPeriodEnd?: string | null;
+  cancelAtPeriodEnd?: boolean;
   invoiceId?: string;
   amountPaid?: number;
   currency?: string;

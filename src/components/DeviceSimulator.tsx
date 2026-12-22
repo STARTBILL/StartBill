@@ -77,6 +77,7 @@ import CompanySetupPage from './CompanySetupPage';
 import WelcomeDashboardPage from './WelcomeDashboardPage';
 import LandingPage from './LandingPage';
 import PricingPage from './PricingPage';
+import SubscriptionResultPage from './SubscriptionResultPage';
 import AdminDashboard from './AdminDashboard';
 import SettingsPage from './SettingsPage';
 import LegalPage from './LegalPage';
@@ -263,6 +264,15 @@ export default function DeviceSimulator({
     return false;
   });
   const [showProUpgradeModal, setShowProUpgradeModal] = useState(false);
+  const [upgradeModalTargetPlan, setUpgradeModalTargetPlan] = useState<'start' | 'pro' | null>(null);
+  const openUpgradeModal = React.useCallback((target?: 'start' | 'pro') => {
+    setUpgradeModalTargetPlan(target || null);
+    setShowProUpgradeModal(true);
+  }, []);
+  const closeUpgradeModal = React.useCallback(() => {
+    setShowProUpgradeModal(false);
+    setUpgradeModalTargetPlan(null);
+  }, []);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   // Synchronize plan changes dispatched across the application
@@ -1328,7 +1338,7 @@ export default function DeviceSimulator({
               { id: 'ai_advisor' as ScreenId, label: 'Conseiller AI', sublabel: 'Assistant intelligent', icon: Sparkles, isPublic: false, requiredPlan: 'pro' as const },
               { id: 'settings' as ScreenId, label: 'Paramètres', sublabel: 'Configuration générale', icon: Settings, isPublic: false },
               { id: 'legal' as ScreenId, label: 'Centre Juridique & RGPD', sublabel: '14 documents & Lois', icon: Scale, isPublic: false },
-              { id: 'pricing' as ScreenId, label: 'Forfaits & Tarifs', sublabel: 'Gestion abonnement', icon: Zap, isPublic: false, badge: effectivePlan === 'free' ? 'GRATUIT' : effectivePlan.toUpperCase() },
+              { id: 'pricing' as ScreenId, label: 'Abonnement & Forfaits', sublabel: 'Gérer mon abonnement', icon: Zap, isPublic: false, badge: effectivePlan === 'free' ? 'GRATUIT' : effectivePlan.toUpperCase() },
               ...(isSuperAdminUser ? [
                 { id: 'admin' as ScreenId, label: 'Administration', sublabel: 'CEO Command Center', icon: ShieldCheck, isPublic: false, badge: 'ADMIN' }
               ] : [])
@@ -1352,10 +1362,10 @@ export default function DeviceSimulator({
                     if (isLockedByPlan) {
                       triggerToast(
                         effectivePlan === 'free'
-                          ? `Fonctionnalité réservée au forfait Pro. Passez d'abord en Start ou en Pro pour l'activer.`
+                          ? `Fonctionnalité réservée au forfait Pro. Passez en Pro pour l'activer.`
                           : `Fonctionnalité réservée au forfait Pro. Passez en Pro pour l'activer.`
                       );
-                      setShowProUpgradeModal(true);
+                      openUpgradeModal('pro');
                       if (onItemClick) onItemClick();
                       return;
                     }
@@ -1443,7 +1453,7 @@ export default function DeviceSimulator({
               </p>
               <button
                 onClick={() => {
-                  setShowProUpgradeModal(true);
+                  openUpgradeModal();
                   if (onItemClick) onItemClick();
                 }}
                 className="w-full bg-blue-500 hover:bg-blue-700 text-white text-[10px] font-bold py-1.5 px-3 rounded-lg shadow-sm transition cursor-pointer"
@@ -1617,7 +1627,7 @@ export default function DeviceSimulator({
                 if (effectivePlan === 'pro') {
                   setScreen('pricing');
                 } else {
-                  setShowProUpgradeModal(true);
+                  openUpgradeModal();
                 }
               }}
               className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-black transition cursor-pointer ${
@@ -1826,7 +1836,7 @@ export default function DeviceSimulator({
                   if (effectivePlan === 'pro') {
                     setScreen('pricing');
                   } else {
-                    setShowProUpgradeModal(true);
+                    openUpgradeModal();
                   }
                 }}
                 className={`inline-flex items-center px-3 py-1 rounded-full text-[11px] font-black transition cursor-pointer border ${
@@ -1882,7 +1892,7 @@ export default function DeviceSimulator({
             setIsPro={setIsPro}
             isPro={effectivePlan === 'pro'}
             effectivePlan={effectivePlan}
-            onOpenUpgradeModal={() => setShowProUpgradeModal(true)}
+            onOpenUpgradeModal={() => openUpgradeModal()}
             activeCompany={activeCompany}
             onSelectCompany={handleSelectCompany}
             companies={companies}
@@ -1928,7 +1938,7 @@ export default function DeviceSimulator({
             setSelectedInvoiceId={setSelectedInvoiceId}
             currentScreen={currentScreen}
             effectivePlan={effectivePlan}
-            onOpenUpgradeModal={() => setShowProUpgradeModal(true)}
+            onOpenUpgradeModal={() => openUpgradeModal()}
           />
         )}
 
@@ -2204,7 +2214,7 @@ export default function DeviceSimulator({
                       onClick={() => {
                         if (!canDownloadPdf) {
                           triggerToast('Export PDF réservé au forfait Start ou Pro.');
-                          setShowProUpgradeModal(true);
+                          openUpgradeModal('start');
                           return;
                         }
                         handleDownloadPdf(selectedInvoice.id);
@@ -2253,7 +2263,7 @@ export default function DeviceSimulator({
                       onClick={() => {
                         if (!canUseWhatsappOrSms) {
                           triggerToast('Envoi WhatsApp réservé au forfait Start ou Pro.');
-                          setShowProUpgradeModal(true);
+                          openUpgradeModal('start');
                           return;
                         }
                         const activeClients = activeClientsList;
@@ -2290,7 +2300,7 @@ export default function DeviceSimulator({
                       onClick={() => {
                         if (!canUseWhatsappOrSms) {
                           triggerToast('Envoi SMS réservé au forfait Start ou Pro.');
-                          setShowProUpgradeModal(true);
+                          openUpgradeModal('start');
                           return;
                         }
                         const activeClients = activeClientsList;
@@ -2710,7 +2720,7 @@ export default function DeviceSimulator({
             plan="pro"
             feature="financial_analysis"
             currentPlan={resolvedPlan}
-            onUpgradeClick={() => setShowProUpgradeModal(true)}
+            onUpgradeClick={() => openUpgradeModal('pro')}
           >
             <DetailedAnalysisPage
               triggerToast={triggerToast}
@@ -2734,7 +2744,7 @@ export default function DeviceSimulator({
             plan="pro"
             feature="ai_advisor"
             currentPlan={resolvedPlan}
-            onUpgradeClick={() => setShowProUpgradeModal(true)}
+            onUpgradeClick={() => openUpgradeModal('pro')}
           >
             <AiAdvisorPage
               setScreen={setScreen}
@@ -2757,7 +2767,7 @@ export default function DeviceSimulator({
               plan="pro"
               feature="fiscal_alerts"
               currentPlan={resolvedPlan}
-              onUpgradeClick={() => setShowProUpgradeModal(true)}
+              onUpgradeClick={() => openUpgradeModal('pro')}
             >
               <FinancialAlertsPage
                 setScreen={setScreen}
@@ -2781,7 +2791,7 @@ export default function DeviceSimulator({
               plan="pro"
               feature="financial_analysis"
               currentPlan={resolvedPlan}
-              onUpgradeClick={() => setShowProUpgradeModal(true)}
+              onUpgradeClick={() => openUpgradeModal('pro')}
             >
               <FinancialTrendsPage
                 setScreen={setScreen}
@@ -2800,7 +2810,7 @@ export default function DeviceSimulator({
               plan="pro"
               feature="financial_analysis"
               currentPlan={resolvedPlan}
-              onUpgradeClick={() => setShowProUpgradeModal(true)}
+              onUpgradeClick={() => openUpgradeModal('pro')}
             >
               <FinancialForecastsPage
                 setScreen={setScreen}
@@ -2824,7 +2834,7 @@ export default function DeviceSimulator({
               plan="pro"
               feature="financial_analysis"
               currentPlan={resolvedPlan}
-              onUpgradeClick={() => setShowProUpgradeModal(true)}
+              onUpgradeClick={() => openUpgradeModal('pro')}
             >
               <FinancialHistoryPage
                 setScreen={setScreen}
@@ -2965,7 +2975,7 @@ export default function DeviceSimulator({
             plan="pro"
             feature="financial_analysis"
             currentPlan={resolvedPlan}
-            onUpgradeClick={() => setShowProUpgradeModal(true)}
+            onUpgradeClick={() => openUpgradeModal('pro')}
           >
             <div className="flex-1 flex flex-col overflow-y-auto px-4 py-3 pb-20">
               <h1 className="text-[18px] font-bold text-slate-900 mb-2">Résumé mensuel</h1>
@@ -3068,7 +3078,7 @@ export default function DeviceSimulator({
             plan="pro"
             feature="tax_prep"
             currentPlan={resolvedPlan}
-            onUpgradeClick={() => setShowProUpgradeModal(true)}
+            onUpgradeClick={() => openUpgradeModal('pro')}
           >
             {(() => {
           // Dynamic calculation based on selectedTaxPeriod
@@ -3393,7 +3403,7 @@ export default function DeviceSimulator({
             plan="pro"
             feature="accounting_export"
             currentPlan={resolvedPlan}
-            onUpgradeClick={() => setShowProUpgradeModal(true)}
+            onUpgradeClick={() => openUpgradeModal('pro')}
           >
             <ReportsPage
               invoices={activeInvoicesList}
@@ -3430,7 +3440,7 @@ export default function DeviceSimulator({
             isPro={effectivePlan === 'pro'}
             setIsPro={setIsPro}
             effectivePlan={effectivePlan}
-            onOpenUpgradeModal={() => setShowProUpgradeModal(true)}
+            onOpenUpgradeModal={() => openUpgradeModal()}
             isLoading={isLoading}
             setShowResetAllDataConfirm={setShowResetAllDataConfirm}
             triggerToast={triggerToast}
@@ -3544,6 +3554,23 @@ export default function DeviceSimulator({
                   localStorage.setItem('startbill_user_plan', planId);
                   window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: planId } }));
                 } catch {}
+              }}
+            />
+          </div>
+        )}
+
+        {/* ======================================= */}
+        {/* SCREEN 15B: RETOUR STRIPE CHECKOUT (/abonnement/succes & /abonnement/annule) */}
+        {/* ======================================= */}
+        {(currentScreen === 'subscription_success' || currentScreen === 'subscription_cancel') && (
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-24 bg-slate-50">
+            <SubscriptionResultPage
+              mode={currentScreen === 'subscription_success' ? 'success' : 'cancel'}
+              setScreen={setScreen}
+              onPlanActivated={(planId) => {
+                setLocalPlan(planId);
+                setIsPro(planId === 'pro');
+                triggerToast(`Abonnement StartBill ${planId.toUpperCase()} activé !`);
               }}
             />
           </div>
@@ -3679,7 +3706,7 @@ export default function DeviceSimulator({
                 setShowPlusMenu(false);
                 if (!isProUnlocked) {
                   triggerToast('Fonctionnalité réservée au forfait Pro.');
-                  setShowProUpgradeModal(true);
+                  openUpgradeModal('pro');
                   return;
                 }
                 setScreen(targetScreen);
@@ -4612,10 +4639,13 @@ export default function DeviceSimulator({
       {/* ======================================= */}
       {/* MODAL: PLAN UPGRADE (START FOR FREE, PRO FOR START) */}
       {/* ======================================= */}
-      {showProUpgradeModal && (
+      {showProUpgradeModal && (() => {
+        const modalTargetPlan: 'start' | 'pro' = upgradeModalTargetPlan || (effectivePlan === 'start' ? 'pro' : 'start');
+        const isTargetingPro = modalTargetPlan === 'pro';
+        return (
         <div
           className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center z-50 p-0 sm:p-4"
-          onClick={() => setShowProUpgradeModal(false)}
+          onClick={closeUpgradeModal}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -4627,22 +4657,22 @@ export default function DeviceSimulator({
                 <Zap className="w-6 h-6 text-[#1F6FEB]" />
               </div>
               <h3 className="text-lg font-black text-slate-950">
-                {effectivePlan === 'start' ? 'Passez à StartBill Pro' : 'Passez à StartBill Start'}
+                {isTargetingPro ? 'Passez à StartBill Pro' : 'Passez à StartBill Start'}
               </h3>
               <p className="text-xs text-slate-500 font-semibold">
-                {effectivePlan === 'start'
+                {isTargetingPro
                   ? 'Le copilote fiscal complet avec alertes, analyses avancées et IA.'
-                  : "L'essentiel pour facturer en illimité avec PDF et paiements en ligne."}
+                  : "L'essentiel pour facturer en illimité avec PDF, WhatsApp, SMS et paiements en ligne."}
               </p>
             </div>
 
             <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-100 rounded-2xl p-4 flex justify-between items-center">
               <div>
                 <span className="text-xs font-black text-slate-500 uppercase tracking-widest block">
-                  {effectivePlan === 'start' ? 'Forfait Pro' : 'Forfait Start'}
+                  {isTargetingPro ? 'Forfait Pro' : 'Forfait Start'}
                 </span>
                 <span className="text-2xl font-black text-[#1F6FEB]">
-                  {effectivePlan === 'start' ? '30,00 $' : '15,00 $'} <span className="text-xs text-slate-500 font-bold">CAD/mois</span>
+                  {isTargetingPro ? '30,00 $' : '15,00 $'} <span className="text-xs text-slate-500 font-bold">CAD/mois</span>
                 </span>
               </div>
               <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-full uppercase tracking-wider">
@@ -4651,7 +4681,7 @@ export default function DeviceSimulator({
             </div>
 
             <div className="space-y-2.5">
-              {(effectivePlan === 'start'
+              {(isTargetingPro
                 ? [
                     'Alertes fiscales et détection des seuils TPS/TVQ',
                     'Export des déclarations prêtes pour l\'ARC / Revenu Québec',
@@ -4663,7 +4693,7 @@ export default function DeviceSimulator({
                     'Factures, clients, produits et dépenses en illimité',
                     'Téléchargement et envoi de factures PDF conformes',
                     'Encaissement par Virement Interac, virement et Stripe',
-                    'Relances courriel automatiques de vos factures',
+                    'Envoi WhatsApp, SMS et relances courriel automatiques',
                     'Support en français et en anglais',
                   ]
               ).map((feat, idx) => (
@@ -4678,13 +4708,13 @@ export default function DeviceSimulator({
               <button
                 type="button"
                 onClick={async () => {
-                  const nextPlan = effectivePlan === 'start' ? 'pro' : 'start';
+                  const nextPlan = modalTargetPlan;
                   if (isSuperAdminUser) {
                     setLocalPlan(nextPlan);
                     setIsPro(nextPlan === 'pro');
                     await updateUserPlan(nextPlan);
                     window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: nextPlan } }));
-                    setShowProUpgradeModal(false);
+                    closeUpgradeModal();
                     triggerToast(
                       nextPlan === 'pro'
                         ? 'Mode Admin : forfait Pro activé !'
@@ -4704,19 +4734,19 @@ export default function DeviceSimulator({
                     }
                     return;
                   }
-                  setShowProUpgradeModal(false);
+                  closeUpgradeModal();
                   setScreen('pricing');
                   triggerToast('Veuillez finaliser le paiement Stripe depuis la page Forfaits & Tarifs.');
                 }}
                 className="w-full bg-[#1F6FEB] hover:bg-[#1a5fcd] text-white text-xs font-extrabold py-3 rounded-xl shadow-lg shadow-[#1F6FEB]/20 transition text-center block min-h-[44px] cursor-pointer"
               >
-                {effectivePlan === 'start' ? 'Passer au forfait Pro via Stripe' : 'Passer au forfait Start via Stripe'}
+                {isTargetingPro ? 'Passer au forfait Pro via Stripe' : 'Passer au forfait Start via Stripe'}
               </button>
 
               <button
                 type="button"
                 onClick={() => {
-                  setShowProUpgradeModal(false);
+                  closeUpgradeModal();
                   setScreen('pricing');
                 }}
                 className="w-full text-xs font-bold text-blue-600 hover:text-blue-700 text-center py-2 transition cursor-pointer"
@@ -4726,7 +4756,7 @@ export default function DeviceSimulator({
               
               <button
                 type="button"
-                onClick={() => setShowProUpgradeModal(false)}
+                onClick={closeUpgradeModal}
                 className="w-full text-xs font-bold text-slate-400 hover:text-slate-600 text-center py-1 transition cursor-pointer"
               >
                 {effectivePlan === 'start' ? 'Continuer avec le forfait Start' : 'Continuer avec la version gratuite'}
@@ -4734,7 +4764,8 @@ export default function DeviceSimulator({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Confirm Reset Payment */}
       <ConfirmModal

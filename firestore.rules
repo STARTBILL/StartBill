@@ -147,6 +147,11 @@ service cloud.firestore {
         isOptStr(data, 'userEmail', 254) &&
         isOptStr(data, 'stripeCustomerId', 128) &&
         isOptStr(data, 'stripeSubscriptionId', 128) &&
+        isOptStr(data, 'stripePriceId', 128) &&
+        isOptStr(data, 'currentPeriodEnd', 64) &&
+        isOptStr(data, 'updatedAt', 64) &&
+        isOptBool(data, 'cancelAtPeriodEnd') &&
+        (!('planInterval' in data) || data.planInterval == null || data.planInterval in ['monthly', 'yearly']) &&
         isOptStr(data, 'lastVerifiedStripeSessionId', 200) &&
         (!('plan' in data) || data.plan in ['free', 'start', 'pro']) &&
         (!('status' in data) || data.status in ['active', 'trialing', 'past_due', 'canceled', 'inactive']) &&

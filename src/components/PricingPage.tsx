@@ -21,8 +21,16 @@ import { ScreenId } from '../types';
 import { REGIONS } from '../data/regions';
 import { getFreeTrialInfo, normalizeUserPlan } from '../lib/planAccess';
 import { StartBillLogo } from './common/StartBillLogo';
-import { startStripeCheckout, getStripeConfig, StripeConfigResponse } from '../lib/stripeService';
+import { 
+  startStripeCheckout, 
+  getStripeConfig, 
+  fetchSubscriptionStatus,
+  openBillingPortal,
+  StripeConfigResponse,
+  StripeSubscriptionStatus,
+} from '../lib/stripeService';
 import { FEATURE_FLAGS } from '../config/featureFlags';
+import { STRIPE_PLANS } from '../../config/plans.js';
 
 interface PricingPageProps {
   onSelectPlan?: (planId: 'free' | 'start' | 'pro') => void;
@@ -64,39 +72,77 @@ export const PricingPage: React.FC<PricingPageProps> = ({
   const [openFaq, setOpenFaq] = useState<number | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [stripeConfig, setStripeConfig] = useState<StripeConfigResponse | null>(null);
-  const [isProcessingCheckout, setIsProcessingCheckout] = useState<boolean>(false);
+  const [subscriptionStatus, setSubscriptionStatus] = useState<StripeSubscriptionStatus | null>(null);
+  const [processingPlanId, setProcessingPlanId] = useState<'start' | 'pro' | null>(null);
+  const [isOpeningPortal, setIsOpeningPortal] = useState<boolean>(false);
+  const isProcessingCheckout = processingPlanId !== null;
 
   useEffect(() => {
     setActivePlan(effectiveCurrentPlan);
   }, [effectiveCurrentPlan]);
 
-  // Load Stripe Restricted Key config status
+  // Load Stripe config status and authoritative subscription status from backend
   useEffect(() => {
     getStripeConfig().then(cfg => setStripeConfig(cfg)).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setSubscriptionStatus(null);
+      return;
+    }
+    fetchSubscriptionStatus().then(status => {
+      if (status) {
+        setSubscriptionStatus(status);
+        if (!isSuperAdmin && status.isActive && (status.plan === 'start' || status.plan === 'pro')) {
+          setActivePlan(status.plan);
+        }
+      }
+    }).catch(() => {});
+  }, [user?.uid, isSuperAdmin]);
+
+  const handleOpenBillingPortal = async () => {
+    setIsOpeningPortal(true);
+    try {
+      const res = await openBillingPortal(subscriptionStatus?.stripeCustomerId || user?.stripeCustomerId);
+      if (!res.success) {
+        triggerToast(res.error || 'Impossible d’ouvrir le portail de gestion Stripe.');
+      }
+    } finally {
+      setIsOpeningPortal(false);
+    }
+  };
 
   const regionConfig = REGIONS[region];
   const isAnnual = billingCycle === 'annual';
   const discountMultiplier = isAnnual ? 0.8 : 1.0;
 
   // Regional Pricing Logic according to specification
+  const startPlanCfg = STRIPE_PLANS.find((p) => p.id === 'start');
+  const proPlanCfg = STRIPE_PLANS.find((p) => p.id === 'pro');
+  const freePlanCfg = STRIPE_PLANS.find((p) => p.id === 'free');
+
   const getPricing = () => {
     const pricingMap: Record<string, { start: number; pro: number; currency: string }> = {
-      canada: { start: 15, pro: 30, currency: 'CAD' },
+      canada: { start: startPlanCfg?.priceCAD ?? 15, pro: proPlanCfg?.priceCAD ?? 30, currency: 'CAD' },
       afrique: { start: 1500, pro: 3000, currency: 'FCFA' },
       haiti: { start: 150, pro: 300, currency: 'HTG' }
     };
     
     return pricingMap[region] || { 
-      start: pricingStart || 15, 
-      pro: pricingPro || 30, 
+      start: pricingStart || startPlanCfg?.priceCAD || 15, 
+      pro: pricingPro || proPlanCfg?.priceCAD || 30, 
       currency: currencySymbol || 'CAD' 
     };
   };
 
   const currentPricing = getPricing();
-  const startMonthlyPrice = Math.round(currentPricing.start * discountMultiplier);
-  const proMonthlyPrice = Math.round(currentPricing.pro * discountMultiplier);
+  const startMonthlyPrice = isAnnual && region === 'canada' && startPlanCfg
+    ? startPlanCfg.priceCADYearlyMonthly
+    : Math.round(currentPricing.start * discountMultiplier);
+  const proMonthlyPrice = isAnnual && region === 'canada' && proPlanCfg
+    ? proPlanCfg.priceCADYearlyMonthly
+    : Math.round(currentPricing.pro * discountMultiplier);
 
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
@@ -130,7 +176,7 @@ export const PricingPage: React.FC<PricingPageProps> = ({
     // Paid plans (Start / Pro) MUST go through verified Stripe Checkout unless Super Admin preview
     if (stripeConfig?.isConfigured && stripeConfig?.keyType !== 'none') {
       try {
-        setIsProcessingCheckout(true);
+        setProcessingPlanId(planId);
         const res = await startStripeCheckout({
           planId,
           interval: isAnnual ? 'yearly' : 'monthly',
@@ -144,7 +190,7 @@ export const PricingPage: React.FC<PricingPageProps> = ({
       } catch (err: any) {
         triggerToast(err?.message || 'Erreur lors de la création de la session Stripe.');
       } finally {
-        setIsProcessingCheckout(false);
+        setProcessingPlanId(null);
       }
       return;
     }
@@ -167,26 +213,18 @@ export const PricingPage: React.FC<PricingPageProps> = ({
   const plans = [
     {
       id: 'free' as const,
-      name: 'Gratuit',
-      badge: trialInfo.isActive ? `Essai 5 jours actif (${trialInfo.daysRemaining}j)` : '5 jours d’essai offerts',
+      name: freePlanCfg?.name || 'Gratuit',
+      badge: trialInfo.isActive ? `Essai 5 jours actif (${trialInfo.daysRemaining}j)` : (freePlanCfg?.badge || '5 jours d’essai offerts'),
       popular: false,
       price: 0,
       currencyDisplay: currentPricing.currency,
       period: '/ mois',
-      description: 'Factures illimitées pendant 5 jours pour découvrir la plateforme.',
-      features: [
-        { label: 'Factures', value: 'Illimitées 5 jours (puis 5)', included: true },
-        { label: 'Période d\'essai', value: '5 jours complets offerts', included: true },
-        { label: 'Clients, Produits & Dépenses', value: 'Illimité', included: true },
-        { label: 'Paiements', value: 'Manuel (cash, virement)', included: true },
-        { label: 'Téléchargement PDF', value: trialInfo.isActive ? 'Disponible pendant l\'essai' : 'Forfait Start / Pro', included: trialInfo.isActive },
-        { label: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Rappels WhatsApp / SMS' : 'Relances courriel auto', value: 'Non disponible', included: false },
-        { label: 'Alertes fiscales & impôts', value: 'Non disponible', included: false },
-        { label: 'Préparation impôts TPS/TVQ', value: 'Non disponible', included: false },
-        { label: 'Analyses financières', value: 'Non disponible', included: false },
-        { label: 'Conseiller financier AI', value: 'Non disponible', included: false },
-        { label: 'Exports comptables', value: 'Non disponible', included: false },
-      ],
+      description: freePlanCfg?.description || 'Factures illimitées pendant 5 jours pour découvrir la plateforme.',
+      features: (freePlanCfg?.featureMatrix || []).map((item) => ({
+        ...item,
+        included: item.label === 'Téléchargement PDF' ? trialInfo.isActive : item.included,
+        value: item.label === 'Téléchargement PDF' && trialInfo.isActive ? 'Disponible pendant l’essai' : item.value,
+      })),
       buttonText: activePlan === 'free' 
         ? (trialInfo.isActive ? `Plan Actuel (Essai ${trialInfo.daysRemaining}j)` : 'Plan Actuel') 
         : 'Commencer l’essai gratuit (5 jours)',
@@ -194,52 +232,28 @@ export const PricingPage: React.FC<PricingPageProps> = ({
     },
     {
       id: 'start' as const,
-      name: 'Start',
-      badge: 'Le plus populaire',
+      name: startPlanCfg?.name || 'Start',
+      badge: startPlanCfg?.badge || 'Le plus populaire',
       popular: true,
       price: startMonthlyPrice,
       currencyDisplay: currentPricing.currency,
       period: '/ mois',
-      description: 'L’essentiel pour facturer efficacement.',
-      features: [
-        { label: 'Factures', value: 'Illimité', included: true },
-        { label: 'Période d\'essai', value: '14 jours sans engagement', included: true },
-        { label: 'Clients, Produits & Dépenses', value: 'Illimité', included: true },
-        { label: 'Paiements', value: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Manuel + Mobile Money' : 'Interac, Virement & Stripe', included: true },
-        { label: 'Téléchargement PDF', value: 'Disponible', included: true },
-        { label: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Rappels WhatsApp / SMS' : 'Relances courriel auto', value: 'Disponible', included: true },
-        { label: 'Alertes fiscales & impôts', value: 'Forfait Pro', included: false },
-        { label: 'Préparation impôts TPS/TVQ', value: 'Forfait Pro', included: false },
-        { label: 'Analyses financières', value: 'Forfait Pro', included: false },
-        { label: 'Conseiller financier AI', value: 'Forfait Pro', included: false },
-        { label: 'Exports comptables', value: 'Forfait Pro', included: false },
-      ],
-      buttonText: activePlan === 'start' ? 'Plan Actuel' : 'Essayer Start (14j)',
+      description: startPlanCfg?.description || 'L’essentiel pour facturer efficacement.',
+      features: startPlanCfg?.featureMatrix || [],
+      buttonText: activePlan === 'start' ? 'Plan Actuel' : 'S’abonner à Start',
       buttonVariant: 'primary'
     },
     {
       id: 'pro' as const,
-      name: 'Pro',
-      badge: 'Tout-en-un Pro',
+      name: proPlanCfg?.name || 'Pro',
+      badge: proPlanCfg?.badge || 'Tout-en-un Pro',
       popular: false,
       price: proMonthlyPrice,
       currencyDisplay: currentPricing.currency,
       period: '/ mois',
-      description: 'Solution complète avec alertes, analyses et coaching.',
-      features: [
-        { label: 'Factures', value: 'Illimité', included: true },
-        { label: 'Période d\'essai', value: '14 jours sans engagement', included: true },
-        { label: 'Clients, Produits & Dépenses', value: 'Illimité', included: true },
-        { label: 'Paiements', value: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Manuel + Mobile Money' : 'Interac, Virement & Stripe', included: true },
-        { label: 'Téléchargement PDF', value: 'Disponible', included: true },
-        { label: FEATURE_FLAGS.MULTI_REGION_ENABLED ? 'Rappels WhatsApp / SMS' : 'Relances courriel auto', value: 'Disponible', included: true },
-        { label: 'Alertes fiscales & impôts', value: 'Disponible', included: true },
-        { label: 'Préparation impôts TPS/TVQ', value: 'Disponible', included: true },
-        { label: 'Analyses financières', value: 'Disponible', included: true },
-        { label: 'Conseiller financier AI', value: 'Disponible', included: true },
-        { label: 'Exports comptables', value: 'Disponible', included: true },
-      ],
-      buttonText: activePlan === 'pro' ? 'Plan Actuel' : 'Passer au plan Pro',
+      description: proPlanCfg?.description || 'Solution complète avec alertes, analyses et coaching.',
+      features: proPlanCfg?.featureMatrix || [],
+      buttonText: activePlan === 'pro' ? 'Plan Actuel' : 'S’abonner à Pro',
       buttonVariant: 'dark'
     }
   ];
@@ -351,6 +365,72 @@ export const PricingPage: React.FC<PricingPageProps> = ({
         </div>
       </div>
 
+      {/* Authoritative Current Subscription Status Banner */}
+      {user?.uid && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Votre abonnement actuel
+            </div>
+            <div className="flex items-center flex-wrap gap-2">
+              <span className="text-lg font-black text-slate-900">
+                {subscriptionStatus?.isActive
+                  ? `StartBill ${subscriptionStatus.plan === 'pro' ? 'Pro' : 'Start'}`
+                  : activePlan === 'pro'
+                    ? 'StartBill Pro'
+                    : activePlan === 'start'
+                      ? 'StartBill Start'
+                      : 'Aucun abonnement actif'}
+              </span>
+              {subscriptionStatus?.status === 'active' ? (
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase">
+                  Actif
+                </span>
+              ) : subscriptionStatus?.status === 'trialing' ? (
+                <span className="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-black uppercase">
+                  Période d’essai
+                </span>
+              ) : subscriptionStatus?.status === 'past_due' ? (
+                <span className="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-black uppercase">
+                  Paiement en retard
+                </span>
+              ) : subscriptionStatus?.status === 'canceled' ? (
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-black uppercase">
+                  Annulé
+                </span>
+              ) : (
+                <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-black uppercase">
+                  Gratuit
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 font-medium">
+              {subscriptionStatus?.currentPeriodEnd
+                ? `${subscriptionStatus.cancelAtPeriodEnd ? 'Accès jusqu’au' : 'Prochain renouvellement le'} ${new Date(subscriptionStatus.currentPeriodEnd).toLocaleDateString('fr-CA', { year: 'numeric', month: 'long', day: 'numeric' })}`
+                : subscriptionStatus?.status === 'past_due'
+                  ? 'Veuillez mettre à jour votre carte de paiement dans le portail Stripe pour maintenir votre accès.'
+                  : activePlan === 'free'
+                    ? 'Choisissez un forfait Start ou Pro ci-dessous pour débloquer la facturation illimitée et les rapports ARC/RQ.'
+                    : 'Paiements gérés et sécurisés via Stripe (CAD).'}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {(subscriptionStatus?.stripeCustomerId || user?.stripeCustomerId || subscriptionStatus?.isActive || subscriptionStatus?.status === 'past_due') && (
+              <button
+                type="button"
+                disabled={isOpeningPortal}
+                onClick={handleOpenBillingPortal}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-black transition cursor-pointer"
+              >
+                {isOpeningPortal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CreditCard className="w-3.5 h-3.5" />}
+                <span>{isOpeningPortal ? 'Ouverture...' : 'Gérer mon abonnement'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Pricing Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
         {plans.map((plan) => {
@@ -380,9 +460,9 @@ export const PricingPage: React.FC<PricingPageProps> = ({
                     <p className="text-xs text-slate-500 mt-0.5 font-medium">{plan.description}</p>
                   </div>
                   <span className={`text-[10px] font-bold px-2.5 py-1 rounded-lg ${
-                    plan.popular
+                    isSelected
                       ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                      : 'bg-slate-100 text-slate-700'
+                      : 'bg-slate-100 text-slate-600'
                   }`}>
                     {plan.badge}
                   </span>
@@ -456,7 +536,7 @@ export const PricingPage: React.FC<PricingPageProps> = ({
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200'
                   }`}
                 >
-                  {isProcessingCheckout && plan.id !== 'free' ? (
+                  {processingPlanId === plan.id ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin text-white" />
                       <span>Connexion Stripe...</span>

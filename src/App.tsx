@@ -109,9 +109,27 @@ export default function App() {
     return null;
   };
 
+  const extractSubscriptionRouteFromPath = (): ScreenId | null => {
+    try {
+      const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      if (normalizedPath === '/abonnement/succes' || normalizedPath === '/abonnement/success') {
+        return 'subscription_success';
+      }
+      if (normalizedPath === '/abonnement/annule' || normalizedPath === '/abonnement/cancel') {
+        return 'subscription_cancel';
+      }
+      if (normalizedPath === '/abonnement') {
+        return 'pricing';
+      }
+    } catch {}
+    return null;
+  };
+
   // Active Screen ID with persistence across page refresh
   const [currentScreen, setCurrentScreen] = useState<ScreenId>(() => {
     try {
+      const subRoute = extractSubscriptionRouteFromPath();
+      if (subRoute) return subRoute;
       if (extractDeepLinkedInvoiceId()) return 'invoice_detail';
       const hash = window.location.hash.replace(/^#\/?/, '').trim() as ScreenId;
       if (hash && !hash.startsWith('invoice-')) return hash;
@@ -125,7 +143,17 @@ export default function App() {
     setCurrentScreen(screen);
     try {
       localStorage.setItem('startbill_active_screen', screen);
-      window.location.hash = screen;
+      const currentPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      if (
+        (currentPath === '/abonnement/succes' || currentPath === '/abonnement/annule' || currentPath === '/abonnement') &&
+        screen !== 'subscription_success' &&
+        screen !== 'subscription_cancel' &&
+        screen !== 'pricing'
+      ) {
+        window.history.replaceState({}, '', `/#${screen}`);
+      } else {
+        window.location.hash = screen;
+      }
     } catch {}
   }, []);
 

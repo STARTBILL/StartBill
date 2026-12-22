@@ -22,6 +22,8 @@ import { REGIONS } from '../data/regions';
 import { useAuth } from '../context/AuthContext';
 import { isSuperAdminEmail } from '../lib/authSecurity';
 import { StartBillLogo } from './common/StartBillLogo';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { auth } from '../lib/firebase';
 import { FEATURE_FLAGS, isRegionEnabled, resolveActiveRegion } from '../config/featureFlags';
 
 interface LoginPageProps {
@@ -76,9 +78,22 @@ export default function LoginPage({
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [isResetMode, setIsResetMode] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetSuccessMessage, setResetSuccessMessage] = useState('');
+  const [isResetLoading, setIsResetLoading] = useState(false);
+  const [resetCooldownSec, setResetCooldownSec] = useState(0);
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockoutUntil, setLockoutUntil] = useState<number>(0);
   const [lockoutRemainingSec, setLockoutRemainingSec] = useState<number>(0);
+
+  React.useEffect(() => {
+    if (resetCooldownSec <= 0) return;
+    const timer = setInterval(() => {
+      setResetCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resetCooldownSec]);
 
   React.useEffect(() => {
     if (!lockoutUntil || lockoutUntil <= Date.now()) {
@@ -93,6 +108,48 @@ export default function LoginPage({
     const interval = setInterval(updateTimer, 1000);
     return () => clearInterval(interval);
   }, [lockoutUntil]);
+
+  const handlePasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage('');
+    setResetSuccessMessage('');
+
+    const targetEmail = (resetEmail || email).trim().toLowerCase();
+    if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+      setErrorMessage('Veuillez entrer une adresse courriel valide.');
+      return;
+    }
+
+    if (resetCooldownSec > 0) return;
+
+    setIsResetLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, targetEmail);
+      setResetSuccessMessage(
+        'Si un compte est associé à cette adresse, un lien de réinitialisation vient d’être envoyé. Vérifiez votre boîte de réception ainsi que vos courriels indésirables.'
+      );
+      setResetCooldownSec(30);
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/user-not-found') {
+        // Generic message to prevent account enumeration
+        setResetSuccessMessage(
+          'Si un compte est associé à cette adresse, un lien de réinitialisation vient d’être envoyé. Vérifiez votre boîte de réception ainsi que vos courriels indésirables.'
+        );
+        setResetCooldownSec(30);
+      } else if (code === 'auth/invalid-email') {
+        setErrorMessage('Adresse courriel invalide. Veuillez vérifier votre saisie.');
+      } else if (code === 'auth/too-many-requests') {
+        setErrorMessage('Trop de tentatives. Veuillez patienter quelques minutes avant de réessayer.');
+      } else if (code === 'auth/network-request-failed') {
+        setErrorMessage('Problème de connexion réseau. Vérifiez votre accès Internet et réessayez.');
+      } else {
+        setErrorMessage('Impossible d’envoyer le lien de réinitialisation pour le moment. Veuillez réessayer.');
+      }
+    } finally {
+      setIsResetLoading(false);
+    }
+  };
 
   const regionDemonym = 
     activeRegion === 'canada' ? 'canadiens' :
@@ -352,6 +409,13 @@ export default function LoginPage({
               </div>
             )}
 
+            {resetSuccessMessage && (
+              <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-start gap-2 text-xs text-emerald-800 animate-in fade-in">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" strokeWidth={1.75} />
+                <div className="flex-1 leading-relaxed font-medium">{resetSuccessMessage}</div>
+              </div>
+            )}
+
             {/* Mode Switcher Tabs */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-4">
               <div className="flex gap-4">
@@ -359,10 +423,12 @@ export default function LoginPage({
                   type="button"
                   onClick={() => {
                     setAuthMode('signup');
+                    setIsResetMode(false);
                     setErrorMessage('');
+                    setResetSuccessMessage('');
                   }}
                   className={`text-xs font-black transition cursor-pointer pb-1 border-b-2 ${
-                    authMode === 'signup' ? 'text-blue-600 border-blue-600' : 'text-slate-400 border-transparent hover:text-slate-600'
+                    authMode === 'signup' && !isResetMode ? 'text-blue-600 border-blue-600' : 'text-slate-400 border-transparent hover:text-slate-600'
                   }`}
                 >
                   Créer un compte
@@ -371,10 +437,12 @@ export default function LoginPage({
                   type="button"
                   onClick={() => {
                     setAuthMode('login');
+                    setIsResetMode(false);
                     setErrorMessage('');
+                    setResetSuccessMessage('');
                   }}
                   className={`text-xs font-black transition cursor-pointer pb-1 border-b-2 ${
-                    authMode === 'login' ? 'text-blue-600 border-blue-600' : 'text-slate-400 border-transparent hover:text-slate-600'
+                    authMode === 'login' && !isResetMode ? 'text-blue-600 border-blue-600' : 'text-slate-400 border-transparent hover:text-slate-600'
                   }`}
                 >
                   Se connecter
@@ -417,7 +485,61 @@ export default function LoginPage({
               </div>
             )}
 
-            {/* Form */}
+            {/* Form or Password Reset View */}
+            {isResetMode ? (
+              <form onSubmit={handlePasswordReset} className="space-y-4">
+                <div className="p-3 bg-blue-50/70 border border-blue-100 rounded-xl text-xs text-slate-700 leading-relaxed">
+                  Entrez l’adresse courriel associée à votre compte StartBill. Nous vous enverrons un lien sécurisé pour choisir un nouveau mot de passe.
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[10px] font-extrabold uppercase text-slate-800 tracking-wider block">
+                    ADRESSE COURRIEL
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="email"
+                      required
+                      value={resetEmail}
+                      onChange={(e) => setResetEmail(e.target.value)}
+                      placeholder="nom@entreprise.com"
+                      className="w-full h-10 bg-white border border-slate-200 focus:border-blue-600 rounded-xl pl-9 pr-3 text-xs text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isResetLoading || resetCooldownSec > 0}
+                  className="w-full h-11 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white font-bold rounded-xl shadow-md shadow-blue-500/20 transition flex items-center justify-center gap-2 cursor-pointer text-xs"
+                >
+                  {isResetLoading ? (
+                    <span className="inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  ) : resetCooldownSec > 0 ? (
+                    <span>Renvoyer dans ({resetCooldownSec}s)</span>
+                  ) : (
+                    <>
+                      <span>Envoyer le lien de réinitialisation</span>
+                      <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsResetMode(false);
+                    setErrorMessage('');
+                    setResetSuccessMessage('');
+                  }}
+                  className="w-full py-2 text-xs font-bold text-slate-600 hover:text-blue-600 flex items-center justify-center gap-1 transition cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Retour à la connexion</span>
+                </button>
+              </form>
+            ) : (
             <form onSubmit={handleSubmit} className="space-y-3.5">
               
               {authMode === 'signup' && (
@@ -592,10 +714,23 @@ export default function LoginPage({
                   <label className="text-[10px] font-extrabold uppercase text-slate-800 tracking-wider block">
                     MOT DE PASSE
                   </label>
-                  {authMode === 'signup' && (
+                  {authMode === 'signup' ? (
                     <span className="text-[10px] text-slate-400 font-medium">
                       Min. 8 car. • Majuscule • Spécial
                     </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetEmail(email.trim());
+                        setErrorMessage('');
+                        setResetSuccessMessage('');
+                        setIsResetMode(true);
+                      }}
+                      className="text-[11px] font-bold text-blue-600 hover:text-blue-700 hover:underline transition cursor-pointer"
+                    >
+                      Mot de passe oublié ?
+                    </button>
                   )}
                 </div>
                 <div className="relative">
@@ -727,6 +862,7 @@ export default function LoginPage({
                 )}
               </button>
             </form>
+            )}
 
           </div>
 

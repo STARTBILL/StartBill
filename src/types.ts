@@ -161,6 +161,8 @@ export type ScreenId =
   | 'settings'
   | 'notifications'
   | 'pricing'
+  | 'subscription_success'
+  | 'subscription_cancel'
   | 'legal'
   | 'admin';
 

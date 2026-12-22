@@ -38,9 +38,14 @@
         "status": { "type": "string" },
         "stripeCustomerId": { "type": "string" },
         "stripeSubscriptionId": { "type": "string" },
+        "stripePriceId": { "type": "string" },
+        "planInterval": { "type": "string", "enum": ["monthly", "yearly"] },
+        "currentPeriodEnd": { "type": "string" },
+        "cancelAtPeriodEnd": { "type": "boolean" },
         "lastVerifiedStripeSessionId": { "type": "string" },
         "startDate": { "type": "string" },
-        "nextBillingDate": { "type": "string" }
+        "nextBillingDate": { "type": "string" },
+        "updatedAt": { "type": "string" }
       },
       "required": ["id", "userId", "plan", "status"]
     },

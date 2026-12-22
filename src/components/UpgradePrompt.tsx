@@ -55,7 +55,7 @@ export const UpgradePrompt: React.FC<UpgradePromptProps> = ({
           onClick={onUpgradeClick}
           className="shrink-0 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-lg transition-colors flex items-center gap-1 shadow-sm cursor-pointer"
         >
-          <span>Passer en {currentPlan === 'start' ? 'Pro' : 'Start'}</span>
+          <span>{currentPlan === 'start' || requiredPlan === 'pro' ? 'Passer en Pro' : 'Passer en Start'}</span>
           <ArrowRight className="w-3 h-3" />
         </button>
       </div>
@@ -87,7 +87,7 @@ export const UpgradePrompt: React.FC<UpgradePromptProps> = ({
           className="w-full sm:w-auto px-6 py-3 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl transition shadow-lg shadow-blue-500/20 flex items-center justify-center gap-2 cursor-pointer"
         >
           <Zap className="w-4 h-4 fill-current text-amber-300" />
-          <span>{currentPlan === 'start' ? 'Passer en Pro' : currentPlan === 'free' ? 'Passer au forfait suivant' : `Passer au plan ${requiredPlan.toUpperCase()}`}</span>
+          <span>{currentPlan === 'start' || requiredPlan === 'pro' ? 'Passer en Pro' : 'Passer en Start'}</span>
           <ArrowRight className="w-3.5 h-3.5" />
         </button>
       </div>

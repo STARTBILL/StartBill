@@ -2382,10 +2382,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     type="button"
                     disabled={isBillingLoading}
                     onClick={async () => {
-                      if (authUser?.stripeCustomerId && stripeConfig?.isConfigured) {
+                      if (stripeConfig?.isConfigured) {
                         setIsBillingLoading(true);
                         try {
-                          const res = await openBillingPortal(authUser.stripeCustomerId);
+                          const res = await openBillingPortal(authUser?.stripeCustomerId);
                           if (!res.success) {
                             triggerToast(res.error || 'Impossible d’ouvrir le portail de facturation Stripe.');
                           }
@@ -2401,7 +2401,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     }}
                     className="bg-rose-50 hover:bg-rose-100 disabled:opacity-60 text-rose-700 border border-rose-200 text-xs font-bold px-3 py-2 rounded-xl transition cursor-pointer"
                   >
-                    {authUser?.stripeCustomerId ? 'Gérer / Résilier sur Stripe' : 'Suspendre PRO'}
+                    {stripeConfig?.isConfigured ? 'Gérer mon abonnement' : 'Suspendre PRO'}
                   </button>
                 )}
               </div>

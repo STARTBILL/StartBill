@@ -40,7 +40,7 @@ export interface PlanLimits {
 export const PLAN_LIMITS: Record<UserPlan, PlanLimits> = {
   free: {
     maxInvoices: 5,
-    maxClients: 5,
+    maxClients: 999999,
     maxProducts: 999999,
     maxExpenses: 999999,
     allowPdfExport: false,
