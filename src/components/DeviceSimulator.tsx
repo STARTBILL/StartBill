@@ -54,7 +54,9 @@ import {
   Bike,
   Scale,
   Smartphone,
-  Calculator
+  Calculator,
+  Camera,
+  Loader2
 } from 'lucide-react';
 import { Invoice, Expense, Client, ScreenId, InvoiceStatus, ProductItem, CompanyProfile } from '../types';
 import { DEFAULT_COMPANIES } from '../data/defaultCompanies';
@@ -91,6 +93,13 @@ import { useRegionalContext } from '../context/RegionalContext';
 import { useAuth } from '../context/AuthContext';
 import { isSuperAdminEmail, SUPER_ADMIN_EMAIL } from '../lib/authSecurity';
 import { prepareReceiptFile } from '../lib/imageCompression';
+import {
+  extractReceiptData,
+  mapOcrCategoryToStartBill,
+  mapOcrPaymentMethodToStartBill,
+  splitPrintedTaxForProvince,
+  ReceiptOcrResult,
+} from '../lib/receiptOcr';
 import { openSafeExternalWindow, isSafeImageSrc } from '../lib/inputSecurity';
 import { sanitizeFilename, escapeCsvCell } from '../lib/fileSecurity';
 import { getStripeConfig, startStripeCheckout, verifyStripeCheckoutSession } from '../lib/stripeService';
@@ -526,6 +535,9 @@ export default function DeviceSimulator({
   const [newExpensePayment, setNewExpensePayment] = useState('Carte bancaire');
   const [newExpenseNotes, setNewExpenseNotes] = useState('');
   const [receiptImg, setReceiptImg] = useState<string | null>(null);
+  const [isScanningReceipt, setIsScanningReceipt] = useState(false);
+  const [receiptOcrResult, setReceiptOcrResult] = useState<ReceiptOcrResult | null>(null);
+  const [receiptOcrError, setReceiptOcrError] = useState<string | null>(null);
 
   // Auto-calculate Canadian taxes based on Province and HT amount
   const recalculateExpenseTaxes = (amountHtStr: string, province: string) => {
@@ -1156,6 +1168,8 @@ export default function DeviceSimulator({
         setNewExpenseProvider('');
         setNewExpenseNotes('');
         setReceiptImg(null);
+        setReceiptOcrResult(null);
+        setReceiptOcrError(null);
         setScreen('expense_detail');
       } else {
         const newExp: Expense = {
@@ -1182,6 +1196,8 @@ export default function DeviceSimulator({
         setNewExpenseProvider('');
         setNewExpenseNotes('');
         setReceiptImg(null);
+        setReceiptOcrResult(null);
+        setReceiptOcrError(null);
         setScreen('expenses');
       }
     } catch (err) {
@@ -1216,6 +1232,75 @@ export default function DeviceSimulator({
     }
   };
 
+  const runReceiptOcr = async (dataUrl: string) => {
+    setIsScanningReceipt(true);
+    setReceiptOcrError(null);
+    setReceiptOcrResult(null);
+    try {
+      const result = await extractReceiptData(dataUrl);
+      setReceiptOcrResult(result);
+
+      if (!result.receipt) {
+        triggerToast('Document illisible ou non reconnu comme un reçu payé.');
+        return;
+      }
+
+      if (result.vendor) {
+        setNewExpenseProvider(result.vendor);
+        if (!newExpenseTitle.trim() || newExpenseTitle === 'Logiciels & Abonnements') {
+          setNewExpenseTitle(result.vendor);
+        }
+      }
+      if (result.date) {
+        setNewExpenseDate(result.date);
+      }
+      const mappedCategory = mapOcrCategoryToStartBill(result.category);
+      if (mappedCategory) {
+        setNewExpenseCategory(mappedCategory);
+      }
+      const mappedPayment = mapOcrPaymentMethodToStartBill(result.paymentMethod);
+      if (mappedPayment) {
+        setNewExpensePayment(mappedPayment);
+      }
+      if (result.totalCents !== null) {
+        if (result.taxCents !== null && result.totalCents >= result.taxCents) {
+          const htCents = result.totalCents - result.taxCents;
+          setNewExpenseAmountHt((htCents / 100).toFixed(2));
+          const split = splitPrintedTaxForProvince(result.taxCents, newExpenseProvince);
+          setNewExpenseTps(split.tps);
+          setNewExpenseTvq(split.tvq);
+        } else {
+          // Never guess missing taxes: place full printed total in HT and let user confirm tax
+          setNewExpenseAmountHt((result.totalCents / 100).toFixed(2));
+          setNewExpenseTps('0.00');
+          setNewExpenseTvq('0.00');
+        }
+      }
+      triggerToast('Reçu analysé ! Vérifiez les champs avant d’enregistrer.');
+    } catch (err: any) {
+      const msg = err?.message || "Impossible d'analyser ce reçu.";
+      setReceiptOcrError(msg);
+      triggerToast(msg);
+    } finally {
+      setIsScanningReceipt(false);
+    }
+  };
+
+  const handleReceiptScanFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const imgData = await prepareReceiptFile(file);
+      setReceiptImg(imgData);
+      await runReceiptOcr(imgData);
+    } catch (err: any) {
+      const msg = err?.message || "Impossible de traiter ce reçu.";
+      setReceiptOcrError(msg);
+      triggerToast(msg);
+    }
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -1223,6 +1308,8 @@ export default function DeviceSimulator({
     try {
       const imgData = await prepareReceiptFile(file);
       setReceiptImg(imgData);
+      setReceiptOcrError(null);
+      setReceiptOcrResult(null);
       triggerToast('Justificatif ajouté !');
     } catch (err: any) {
       const msg = err?.message || "Impossible de traiter ce reçu.";
@@ -1920,6 +2007,14 @@ export default function DeviceSimulator({
               };
               await onAddInvoice(scopedInv);
             }}
+            onAddExpense={async (exp) => {
+              const scopedExp = {
+                ...exp,
+                companyId: exp.companyId || activeCompany?.id || 'comp_sante',
+                companyName: exp.companyName || activeCompany?.companyName || 'Santé.Inc'
+              };
+              await onAddExpense(scopedExp);
+            }}
             onUpdateInvoice={async (inv) => {
               await onUpdateInvoice(inv);
             }}
@@ -2386,6 +2481,8 @@ export default function DeviceSimulator({
                 onClick={() => {
                   setIsEditingExpense(false);
                   setEditingExpenseId(null);
+                  setReceiptOcrResult(null);
+                  setReceiptOcrError(null);
                   setScreen('expenses');
                 }}
                 className="text-slate-500 hover:text-slate-900 flex items-center gap-1 text-xs"
@@ -2399,6 +2496,122 @@ export default function DeviceSimulator({
             </div>
 
             <div className="bg-white border border-slate-100 rounded-xl p-4 shadow-sm space-y-3.5 mb-4 text-left">
+              {/* Receipt OCR quick scan bar */}
+              <div className="bg-slate-50 border border-dashed border-blue-200 rounded-xl p-3 space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center shrink-0">
+                      {isScanningReceipt ? (
+                        <Loader2 className="w-4 h-4 text-blue-600 animate-spin" />
+                      ) : (
+                        <Camera className="w-4 h-4 text-blue-600" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-slate-900 block">
+                        Remplissage automatique par reçu (OCR)
+                      </span>
+                      <span className="text-[10px] text-slate-500 font-medium block">
+                        Importez une photo ou un PDF de reçu payé pour préremplir fournisseur, date, taxes et total.
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {receiptImg && !isScanningReceipt && (
+                      <button
+                        type="button"
+                        onClick={() => runReceiptOcr(receiptImg)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-blue-400 text-[11px] font-bold text-slate-700 transition cursor-pointer"
+                      >
+                        Analyser le reçu joint
+                      </button>
+                    )}
+                    <label
+                      className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                        isScanningReceipt
+                          ? 'bg-slate-200 text-slate-500 cursor-wait'
+                          : 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer shadow-xs'
+                      }`}
+                    >
+                      {isScanningReceipt ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Analyse en cours...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Scanner un reçu</span>
+                        </>
+                      )}
+                      <input
+                        type="file"
+                        accept="image/*,.pdf"
+                        capture="environment"
+                        disabled={isScanningReceipt}
+                        onChange={handleReceiptScanFileChange}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {receiptOcrError && (
+                  <div className="flex items-start gap-2 rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-2 text-[11px] text-rose-800">
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{receiptOcrError}</span>
+                  </div>
+                )}
+
+                {receiptOcrResult && !receiptOcrResult.receipt && (
+                  <div className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-2 text-[11px] text-amber-900">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      Ce document n’a pas été reconnu comme un reçu payé unique et lisible. Essayez une photo plus nette ou complétez les champs manuellement.
+                    </span>
+                  </div>
+                )}
+
+                {receiptOcrResult && receiptOcrResult.receipt && (
+                  <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-2 text-[11px] text-emerald-900 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>Données extraites — vérifiez les champs avant d’enregistrer.</span>
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-emerald-800">
+                      <span>Fournisseur : <strong>{receiptOcrResult.vendor || 'Non détecté'}</strong></span>
+                      <span>Date : <strong>{receiptOcrResult.date || 'Non détectée'}</strong></span>
+                      <span>
+                        Total :{' '}
+                        <strong>
+                          {receiptOcrResult.totalCents !== null
+                            ? `${(receiptOcrResult.totalCents / 100).toFixed(2)} ${receiptOcrResult.currency || ''}`.trim()
+                            : 'Non détecté'}
+                        </strong>
+                      </span>
+                      <span>
+                        Taxes :{' '}
+                        <strong>
+                          {receiptOcrResult.taxCents !== null
+                            ? `${(receiptOcrResult.taxCents / 100).toFixed(2)} ${receiptOcrResult.currency || ''}`.trim()
+                            : 'À vérifier'}
+                        </strong>
+                      </span>
+                    </div>
+                    {receiptOcrResult.currency && receiptOcrResult.currency !== 'CAD' && (
+                      <div className="text-[10px] text-amber-800 font-semibold">
+                        Attention : devise détectée ({receiptOcrResult.currency}) différente du CAD. Vérifiez le montant converti.
+                      </div>
+                    )}
+                    {receiptOcrResult.taxCents === null && receiptOcrResult.totalCents !== null && (
+                      <div className="text-[10px] text-amber-800 font-semibold">
+                        Taxes non clairement imprimées sur le reçu : le montant total a été placé en HT sans estimation.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Titre de la dépense */}
               <div>
                 <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Titre de la dépense</label>
@@ -2647,7 +2860,11 @@ export default function DeviceSimulator({
                         )}
                         <button
                           type="button"
-                          onClick={() => setReceiptImg(null)}
+                          onClick={() => {
+                            setReceiptImg(null);
+                            setReceiptOcrResult(null);
+                            setReceiptOcrError(null);
+                          }}
                           className="absolute top-0 right-0 bg-slate-900/60 hover:bg-slate-900 text-white rounded-bl-lg p-0.5"
                         >
                           <Trash2 className="w-3 h-3" />

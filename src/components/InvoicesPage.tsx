@@ -26,9 +26,10 @@ import {
   MessageCircle,
   Smartphone,
   Wallet,
-  Lock
+  Lock,
+  Upload
 } from 'lucide-react';
-import { Invoice, InvoiceStatus, Client, ScreenId, ProductItem } from '../types';
+import { Invoice, InvoiceStatus, Client, Expense, ScreenId, ProductItem } from '../types';
 import { isInvoiceOverdue, getPaymentSectionStatus } from '../lib/paymentStatus';
 import { calculateTaxes } from './DeviceSimulator';
 import { getRegionalTaxConfig, calculateRegionalTaxes, CANADIAN_PROVINCES, TaxRegion } from '../lib/regionalTaxes';
@@ -47,6 +48,7 @@ import { ErrorState } from './ui/ErrorState';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { Menu } from './ui/Menu';
 import PaymentsPage from './PaymentsPage';
+import TerminalImportModal from './TerminalImportModal';
 import { useAuth } from '../context/AuthContext';
 import { checkFeatureAccess, getFreeTrialInfo, normalizeUserPlan } from '../lib/planAccess';
 
@@ -59,6 +61,7 @@ interface InvoicesPageProps {
   dbError?: string | null;
   fetchFirestoreData?: () => void;
   onAddInvoice: (invoice: Invoice) => void | Promise<void>;
+  onAddExpense?: (expense: Expense) => void | Promise<void>;
   onUpdateInvoice: (invoice: Invoice) => void | Promise<void>;
   onUpdateInvoiceStatus: (id: string, status: InvoiceStatus) => void | Promise<void>;
   onDeleteInvoice: (id: string) => void | Promise<void>;
@@ -85,6 +88,7 @@ export default function InvoicesPage({
   dbError = null,
   fetchFirestoreData,
   onAddInvoice,
+  onAddExpense,
   onUpdateInvoice,
   onUpdateInvoiceStatus,
   onDeleteInvoice,
@@ -118,6 +122,7 @@ export default function InvoicesPage({
   };
 
   // Unified workspace tab: Factures vs Paiements & Encaissements
+  const [showTerminalImportModal, setShowTerminalImportModal] = useState(false);
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'invoices' | 'payments'>(
     currentScreen === 'payments' ? 'payments' : 'invoices'
   );
@@ -1273,15 +1278,27 @@ export default function InvoicesPage({
           </p>
         </div>
 
-        <Button
-          id="btn-trigger-new-invoice"
-          variant="primary"
-          size="md"
-          onClick={() => openNewInvoiceModal()}
-          className="shadow-sm min-h-[42px]"
-        >
-          <Plus className="w-4 h-4" /> Nouvelle facture
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            id="btn-open-terminal-import"
+            onClick={() => setShowTerminalImportModal(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 hover:border-blue-400 text-slate-700 text-xs font-bold shadow-xs transition min-h-[42px] cursor-pointer"
+          >
+            <Upload className="w-4 h-4 text-blue-600" />
+            <span>Importer terminal (CSV)</span>
+          </button>
+
+          <Button
+            id="btn-trigger-new-invoice"
+            variant="primary"
+            size="md"
+            onClick={() => openNewInvoiceModal()}
+            className="shadow-sm min-h-[42px]"
+          >
+            <Plus className="w-4 h-4" /> Nouvelle facture
+          </Button>
+        </div>
       </div>
 
       {/* Unified Workspace Switcher: Factures | Paiements & Encaissements */}
@@ -2088,6 +2105,17 @@ export default function InvoicesPage({
           </div>
         </div>
       )}
+
+      <TerminalImportModal
+        isOpen={showTerminalImportModal}
+        onClose={() => setShowTerminalImportModal(false)}
+        existingInvoices={invoices}
+        onImportInvoice={onAddInvoice}
+        onImportFeeExpense={onAddExpense}
+        triggerToast={triggerToast}
+        defaultProvince={activeCompany?.province || 'Québec'}
+        currencySymbol={currencySymbol || regionalCurrencySymbol}
+      />
     </div>
   );
 }
