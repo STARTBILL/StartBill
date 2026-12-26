@@ -1,0 +1,370 @@
+# Clés API
+
+Utilisez des clés API pour authentifier vos requêtes API.
+
+Stripe utilise des clés API pour authentifier les requêtes provenant de votre intégration. Chaque requête adressée à l’API Stripe doit comporter une clé. Nous vérifions l’authenticité de cette clé pour l’associer à votre intégration Stripe.
+
+:Il existe deux types de clés&nbsp;:
+
+| Type de clé | Préfixe | Utilisées dans | Visibilité |
+| --- | --- | --- | --- |
+| Clé publiable | `pk_` | Code côté client (applications mobiles, JS de navigateur) | Peuvent être exposées publiquement en toute sécurité |
+| Clé secrète | `sk_` ou `rk_` | Code côté serveur | Doivent rester confidentielles |
+
+Chaque clé secrète dispose d’autorisations qui contrôlent les opérations API qu’elle peut effectuer. Les clés avec accès complet commencent par `sk_` et celles avec des autorisations limitées commencent par `rk_`. Accordez uniquement les autorisations nécessaires à votre intégration. Consultez [Protéger vos clés](https://docs.stripe.com/keys.md#protect-your-keys).
+
+Utilisez la page [Clés API](https://dashboard.stripe.com/apikeys) du Dashboard pour créer, révéler, faire expirer, renouveler et consulter les logs relatifs à une clé.
+
+## Utilisez des clés API
+
+Transmettez votre clé secrète comme valeur de l’en-tête `Authorization` dans chaque requête d’API côté serveur. Si vous utilisez les SDK Stripe, vous ne transmettez votre clé d’API qu’une seule fois lors de l’initialisation du client Stripe.
+
+Par exemple, voici comment créer un [Client](https://docs.stripe.com/api/customers/create.md) à l’aide d’une clé secrète disposant d’un accès en **Écriture** aux **Customers**&nbsp;:
+
+```curl
+curl https://api.stripe.com/v1/customers \
+  -u "<<YOUR_SECRET_KEY>>:" \
+  --data-urlencode "email=jenny.rosen@example.com" \
+  -d payment_method=pm_card_visa \
+  -d "invoice_settings[default_payment_method]=pm_card_visa"
+```
+
+Utilisez votre **clé publiable** pour toute requête effectuée directement depuis un navigateur ou une application mobile, comme l’initialisation de Stripe.js ou d’un SDK mobile. N’insérez jamais de clé secrète directement dans votre code et n’utilisez jamais de clé secrète depuis du code côté client, tel qu’une session de navigateur ou une application mobile.
+
+Si une requête ne contient pas de clé valide, Stripe renvoie une [erreur de requête non valide](https://docs.stripe.com/error-handling.md#invalid-request-errors). Si une requête contient une clé expirée, Stripe renvoie une [erreur d’authentification](https://docs.stripe.com/error-handling.md#authentication-errors). Si une requête utilise une clé ne disposant pas d’une autorisation requise, Stripe renvoie une [erreur d’autorisation](https://docs.stripe.com/error-handling.md#permission-errors). Utilisez les [logs de requêtes de Workbench](https://docs.stripe.com/workbench.md) pour examiner les requêtes API et résoudre les erreurs.
+
+> #### Si vous débutez sur Stripe
+> 
+> - **Protégez votre entreprise&nbsp;:** lisez nos [bonnes pratiques](https://docs.stripe.com/keys-best-practices.md) pour la gestion des clés.
+> - **Développer et tester**&nbsp;: créez ou sélectionnez un [environnement de test](https://docs.stripe.com/sandboxes.md) et utilisez ses clés de test. Pour les nouvelles intégrations, utilisez un environnement de test général distinct afin que les paramètres et les données restent isolés du mode production. Les clés d’environnement de test commencent par `pk_test_` et `sk_test_`.
+> - **Lorsque vous pouvez commencer à accepter de vrais paiements**&nbsp;: passez à votre clé publiable en mode production (`pk_live_`) pour le code côté client, et [créez une clé secrète en mode production](https://docs.stripe.com/keys.md#create-a-secret-key) (`rk_live_` ou `sk_live_`) avec les autorisations nécessaires à votre application côté serveur. Consultez la section [Passer en mode production](https://docs.stripe.com/keys.md#switch-to-live-mode).
+> - **Si vous recherchez un secret de signature de webhook**&nbsp;: Les secrets de webhook sont distincts des clés d’API. Vous les trouverez dans la section [Webhooks](https://dashboard.stripe.com/webhooks) du Dashboard, sous chaque endpoint de webhook.
+
+## Types de clés
+
+### Clés publiables
+
+Une clé publiable (`pk_test_...` ou `pk_live_...`) identifie votre compte Stripe dans le code côté client, comme une page de paiement ou une application mobile. Vous pouvez l’utiliser côté client et la rendre publique, mais elle ne prend en charge qu’un nombre limité d’opérations d’API. Utilisez-la pour créer des tokens ou initialiser Stripe.js, Elements et les SDK mobiles Stripe.
+
+Stripe crée automatiquement une clé publiable dans les environnements de test et en mode production. Copiez-la depuis la page [Clés API](https://dashboard.stripe.com/apikeys). Les clés publiables n’expirent pas.
+
+### Clés secrètes
+
+Une clé secrète (`sk_...` ou `rk_...`) authentifie les requêtes côté serveur. Elle doit rester confidentielle. Lorsque vous créez une clé secrète, vous choisissez ses autorisations. Vous pouvez attribuer&nbsp;:
+
+- **Un modèle d’autorisations**&nbsp;: un ensemble d’autorisations soigneusement sélectionnées correspondant à un cas d’usage courant en matière d’intégration (par exemple, «&nbsp;Paiements ponctuels&nbsp;» ou «&nbsp;Abonnements et facturation récurrents&nbsp;»).
+- **Des autorisations personnalisées**&nbsp;: sélectionnez des autorisations individuelles ou sélectionnez rapidement toutes les autorisations d’une section (par exemple, toutes les autorisations `write` Core).
+- **Un accès complet (à l’exception des autorisations sensibles)**&nbsp;: toutes les autorisations, à l’exception des opérations à haut risque susceptibles d’entraîner des sorties d’argent de votre compte, telles que les paiements sortants ou la création de comptes connectés.
+- **Un accès complet**&nbsp;: toutes les autorisations de l’API Stripe. Si vous utilisez une clé d’accès complet et que vous l’exposez accidentellement, l’intégralité de votre compte est menacée. N’utilisez une clé d’accès complet que si votre intégration a réellement besoin d’accéder à tous les types de ressources Stripe.
+
+N’accordez que les autorisations strictement nécessaires à votre intégration afin de [protéger vos clés](https://docs.stripe.com/keys.md#protect-your-keys).
+
+### Clés API d’organisation
+
+Si votre compte Stripe fait partie d’une [organisation](https://docs.stripe.com/get-started/account/orgs.md), vous pouvez créer des clés secrètes (`sk_org_live_...` ou `sk_org_test_...`) définies au niveau de l’organisation plutôt qu’à celui d’un compte unique. Les clés d’organisation permettent d’effectuer des appels à l’ API sur l’ensemble des comptes de votre organisation et sont utiles pour les outils de plateforme ou les services internes fonctionnant sur plusieurs comptes Stripe. Créez-les et gérez-les depuis la page [Clés API](https://dashboard.stripe.com/org/api-keys/secret) au niveau de l’organisation.
+
+Lorsque vous créez une clé depuis la page des clés d’API de votre organisation, sélectionnez la portée correspondant aux ressources auxquelles votre intégration accède&nbsp;:
+
+- **Niveau organisation**&nbsp;: crée une clé d’API d’organisation capable d’accéder à l’ensemble des comptes de l’organisation ainsi qu’aux ressources au niveau de l’organisation.
+- **Niveau compte**&nbsp;: crée une clé au niveau du compte pour accéder aux ressources d’un seul compte.
+
+Sélectionnez la portée la plus restreinte possible nécessaire à votre intégration. Vous ne pourrez plus modifier la portée d’une clé après sa création. Si vous devez utiliser une portée différente, créez une nouvelle clé.
+
+Pour connaître les conditions requises pour les requêtes, les consignes de sécurité et consulter des exemples, reportez-vous à la section [Clés d’API d’organisation](https://docs.stripe.com/keys/organization-api-keys.md).
+
+## Créer une clé secrète
+
+1. Rendez-vous sur la page [Clés API de votre compte](https://dashboard.stripe.com/apikeys) ou sur la page [Clés API de votre organisation](https://dashboard.stripe.com/org/api-keys/secret). Cliquez sur **Créer une clé secrète**.
+2. Sur l’écran **Choisissez l’utilisation prévue pour cette clé**, sélectionnez l’option correspondant à votre intégration (par exemple, création de votre propre intégration, utilisation d’un plugin tiers ou octroi d’un accès à un agent d’IA).
+3. Si vous créez la clé depuis la page [Clés d’API](https://dashboard.stripe.com/org/api-keys/secret) de votre organisation, l’écran **Définir la portée de la clé** s’affiche. Sélectionnez **Niveau organisation** ou **Niveau compte**. Si vous choisissez **Niveau compte**, sélectionnez un compte. Consultez la section [Clés d’API d’organisation](https://docs.stripe.com/keys.md#organization-api-keys) pour comparer les portées.
+4. Sur l’écran **Attribuez des autorisations à votre clé**, choisissez un modèle d’autorisations, des autorisations personnalisées, un accès complet (sauf autorisations sensibles) ou un accès complet.
+5. Sur l’écran **Nommer et vérifier votre clé**, saisissez un nom et, éventuellement, une note, puis cliquez sur **Créer une clé**.
+6. Cliquez sur le token de la clé pour le copier, puis enregistrez-le dans un emplacement sécurisé, tel que le coffre à secrets de votre plateforme. En mode production, vous ne pourrez plus afficher ce token par la suite sans effectuer une rotation de votre clé.
+
+Il est possible de modifier les autorisations d’une clé après sa création, à l’exception des clés avec accès complet, dont la portée ne peut pas être réduite. Consultez la section [Attribuer des autorisations à une clé secrète](https://docs.stripe.com/keys.md#assign-permissions).
+
+## Attribuer des autorisations à une clé secrète
+
+Vous pouvez configurer les autorisations d’une clé pour l’adapter à vos cas d’usage spécifiques, conformément au principe du moindre privilège&nbsp;: une clé doit disposer des autorisations minimales nécessaires à l’accomplissement de sa tâche, sans plus. Voici plusieurs approches pratiques pour l’attribution d’autorisations.
+
+### Autorisations à risque élevé
+
+Lorsque vous choisissez les autorisations d’une clé dans le Dashboard, un avertissement **Risque élevé** s’affiche à côté de certaines autorisations. Une clé compromise disposant d’autorisations à risque élevé peut causer des dommages importants à votre entreprise. N’accordez ces autorisations que si un service en a besoin. Privilégiez la **Lecture** par rapport à l’**Écriture**, et isolez les autorisations à risque élevé dans une clé dédiée. Consultez la section [Utiliser une clé secrète par service ou par cas d’usage](https://docs.stripe.com/keys.md#use-one-key-per-service).
+
+Les autorisations à risque élevé comprennent&nbsp;:
+
+- **Mouvements de fonds**&nbsp;: Money Management (comptes financiers, adresses financières, transferts entrants et sortants, paiements sortants et méthodes de virement), Treasury, Payouts, Transfers, Platform Transfers, Top-ups et Balance Transfers. Une clé divulguée avec un accès en **Écriture** peut envoyer des fonds hors de votre compte.
+- **Émission de carte**&nbsp;: Issuing, qui permet de créer et de gérer des cartes prépayées et des contrôles.
+- **Contrôle des comptes et des plateformes**&nbsp;: autorisations Connect Platform, qui peuvent créer de nouveaux comptes connectés et agir sur vos comptes existants.
+- **Gestion des informations d’identification et des accès**&nbsp;: Clés d’API et autres autorisations d’accès au compte (IAM), qui permettent de créer ou de modifier des clés et l’accès de l’équipe (élargissant ainsi la portée même d’une clé).
+- **Données d’identité sensibles**&nbsp;: Données KYC et PII de vérification d’identité, y compris les numéros de pièces d’identité et les informations brutes du compte bancaire. Certaines de ces autorisations nécessitent une liste d’adresses IP autorisées et ne peuvent pas être combinées avec d’autres autorisations sur la même clé.
+
+Avant d’enregistrer les autorisations d’une clé, l’écran de résumé met en évidence les autorisations à risque élevé qu’il convient de vérifier.
+
+### Auditez les logs de requêtes pour déterminer les autorisations.
+
+1. Accédez à la page [API Keys](https://dashboard.stripe.com/apikeys) du Dashboard.
+2. Recherchez la clé en cours de configuration.
+3. Cliquez sur le menu de débordement (⋯) à côté de la clé.
+4. Cliquez sur **Afficher les logs de requêtes** pour afficher toutes les requêtes effectuées avec cette clé.
+
+Examinez les requêtes réussies pour identifier les ressources et les accès dont votre application a besoin&nbsp;:
+
+- `GET` nécessite une autorisation de lecture.
+- `POST` et `DELETE` nécessitent une autorisation d’écriture.
+
+Supprimez les autorisations inutilisées par la clé. En cas d’échec de certaines requêtes, filtrez les logs pour trouver les requêtes non abouties et identifiez les autorisations manquantes. Pour mettre à jour la clé, ouvrez le menu de débordement (⋯), cliquez sur **Modifier la clé**, puis ajustez ses autorisations.
+
+Si une réponse d’erreur d’API inclut un code de permission, collez-le dans **Rechercher par ressource ou endpoint** pour trouver la permission correspondante. Pour connaître les permissions requises par chaque endpoint d’API, consultez la [référence des permissions de l’API](https://docs.stripe.com/keys/permissions-reference.md).
+
+> #### Autorisations Accounts&nbsp;v2
+> 
+> Pour Accounts&nbsp;v2, une erreur peut indiquer que votre clé ne dispose pas de l’accès requis sans nommer d’autorisation spécifique. Attribuez l’autorisation de lecture ou d’écriture pour chaque configuration utilisée par votre intégration. Consultez les [Autorisations Accounts&nbsp;v2](https://docs.stripe.com/keys/permissions-reference.md#accounts-v2).
+
+### Vérifiez votre code
+
+Vous pouvez établir une liste des autorisations requises en recherchant les appels au SDK Stripe dans votre base de code. Associez chaque appel à l’autorisation correspondante dans le Dashboard. Par exemple&nbsp;:
+
+- `PaymentIntent.create(…)`&nbsp;: **PaymentIntents&nbsp;: Écriture**
+- `Customer.retrieve(…)`&nbsp;: **Customers&nbsp;: Lecture**
+- `Dispute.list(…)`&nbsp;: **Disputes&nbsp;: Lecture**
+
+Ensuite, configurez les autorisations de votre clé pour correspondre uniquement à ce que vous avez trouvé.
+
+### Testez et affinez les autorisations dans un environnement de test
+
+Vous pouvez initialement accorder à une clé API des autorisations étendues, puis supprimer les autorisations superflues après avoir examiné la manière dont la clé est utilisée.
+
+Dans un environnement de test, créez une clé API secrète depuis le menu des clés API. Les autorisations disponibles sont regroupées par catégories. Si vous savez que votre utilisation de l’API Stripe n’inclut pas une catégorie particulière, comme Stripe Billing, vous pouvez sélectionner **Aucune** pour cette catégorie. Sinon, sélectionnez **Écriture** pour les catégories pertinentes à votre utilisation de l’API Stripe. Les autorisations **Écriture** incluent les autorisations **Lecture**&nbsp;: si une clé peut écrire sur une ressource API, elle peut également la lire.
+
+Testez votre application avec la clé de l’environnement de test afin qu’elle utilise cette clé pour envoyer des requêtes à l’API Stripe. Testez chaque composant de votre application qui utilise les API Stripe.
+
+Supprimez les autorisations que vous avez accordées mais que vous n’avez pas utilisées pendant vos tests, et remplacez les autorisations d’écriture par des autorisations de lecture lorsque cela est approprié.
+
+## Utilisez une clé secrète par service ou cas d’usage
+
+Si vous disposez de plusieurs services qui utilisent les API Stripe (par exemple, un service de facturation, un service de reporting et un gestionnaire de webhooks), créez une clé secrète distincte pour chaque service, et n’accordez à chaque clé que les autorisations d’API Stripe dont ce service a besoin. L’octroi d’autorisations distinctes permet de limiter l’impact potentiel en cas de compromission de l’un de vos services.
+
+## Environnement de test ou mode production
+
+Les requêtes d’API s’effectuent soit dans un *environnement de test* (A sandbox is an isolated test environment that allows you to test Stripe functionality in your account without affecting your live integration. Use sandboxes to safely experiment with new features and changes), soit en *mode production* (Use this mode when you're ready to launch your app in production. Live mode processes real payments). Vous pouvez utiliser un environnement de test pour tester votre intégration et accéder à des données de test, et le mode production pour accéder aux données réelles du compte. Les objets de l’environnement de test et du mode production utilisent des clés API distinctes, et les objets d’un mode ne peuvent pas accéder à l’autre. Par exemple, un [objet produit](https://docs.stripe.com/api/products/object.md) d’un environnement de test ne peut pas faire partie d’un paiement en mode production.
+
+Lorsque vous créez un compte Stripe ou un nouvel environnement de test, Stripe crée pour vous des clés d’environnement de test&nbsp;: une clé publiable (`pk_test_…`) et une clé secrète avec accès complet (`sk_test_…`). Pour le mode production, Stripe fournit une clé publiable (`pk_live_…`). Vous [créez une clé secrète en mode production](https://docs.stripe.com/keys.md#create-a-secret-key) dotée des autorisations dont votre application a besoin.
+
+| Type | Quand l’utiliser | Objets | Comment l’utiliser | Considérations |
+| --- | --- | --- | --- | --- |
+| Environnements de test | Utilisez un environnement de test et les clés API test associées au fur et à mesure que vous développez votre intégration. Dans un bac à sable, les réseaux de cartes et les prestataires de services de paiement ne traitent pas les paiements. | Les appels d’API renvoient des objets simulés. Par exemple, vous pouvez récupérer et utiliser des objets de test [Customer](https://docs.stripe.com/api/customers/object.md), [PaymentIntent](https://docs.stripe.com/api/payment_intents/object.md), [Refund](https://docs.stripe.com/api/refunds/object.md) et [Subscription](https://docs.stripe.com/api/subscriptions/object.md). | Utilisez des [cartes et des comptes de test](https://docs.stripe.com/testing.md#cards). Vous ne pouvez pas accepter de moyens de paiement réels ni utiliser de vrais comptes. | [Identity](https://docs.stripe.com/identity.md) n’effectue aucun contrôle de vérification. Les objets [Account](https://docs.stripe.com/api/accounts/object.md) de Connect ne renvoient pas de champs sensibles. |
+| Mode production | Utilisez le mode production et les clés API de production correspondantes au moment de lancer votre intégration et de commencer à accepter des fonds. En mode production, les paiements sont réellement traités par les réseaux de cartes et fournisseurs de services de paiement. | Les appels d’API renvoient des objets réels. Par exemple, vous pouvez récupérer et utiliser des objets réels [Customer](https://docs.stripe.com/api/customers/object.md), [PaymentIntent](https://docs.stripe.com/api/payment_intents/object.md), [Refund](https://docs.stripe.com/api/refunds/object.md) et [Subscription](https://docs.stripe.com/api/subscriptions/object.md). | Acceptez des cartes bancaires réelles et utilisez de vrais comptes client. Vous pouvez accepter des paiements, autorisations de paiement et captures réels à partir de cartes bancaires et de comptes. | Les litiges ont un flux plus nuancé et un [processus de test](https://docs.stripe.com/testing.md#disputes) plus simple. En outre, certains [moyens de paiement](https://docs.stripe.com/payments/payment-methods.md) ont un flux plus nuancé et nécessitent plus d’étapes. En mode production, Stripe ne crée pas automatiquement de clé secrète pour vous. Vous pouvez créer une clé API secrète avec les autorisations dont votre application a besoin. |
+
+## Clés API pour les agents autonomes
+
+Vous pouvez indiquer qu’une clé secrète appartient à un agent d’IA qui nécessite un accès permanent à votre compte pour accomplir des tâches telles que le traitement des remboursements ou la gestion des abonnements. Suivez les étapes pour [créer une clé secrète](https://docs.stripe.com/keys.md#create-a-secret-key) et sélectionnez **Accorder à un agent d’IA l’accès pour gérer votre compte** lorsqu’il vous est demandé de choisir comment utiliser la clé. N’accordez que les autorisations dont votre agent a besoin.
+
+Les clés d’agent authentifient et appliquent les autorisations comme les autres clés secrètes. Cependant, elles sont automatiquement soumises à des [règles d’approbation](https://docs.stripe.com/account/approvals.md), qui exigent qu’un examinateur désigné approuve les actions sensibles avant qu’elles ne prennent effet. Stripe fournit un ensemble de règles par défaut couvrant les actions à risque élevé, telles que les virements et les remboursements.
+
+Il s’agit du moyen recommandé pour accorder aux agents autonomes l’accès à votre compte Stripe. Les [règles d’approbation](https://docs.stripe.com/account/approvals.md) servent de protection contre les erreurs, les comportements inattendus et les hallucinations de l’agent.
+
+## Protéger vos clés
+
+Seules les clés publiables peuvent être exposées en toute sécurité en dehors du back-end de votre application. Vous êtes responsable de la protection de vos clés secrètes d’API. Pour protéger vos clés&nbsp;:
+
+- Stockez vos clés sensibles dans un coffre-fort de secrets fourni par votre plateforme d’hébergement. Consultez [cet exemple](https://stripe.dev/blog/securing-stripe-api-keys-aws-automatic-rotation). Si vous ne pouvez pas utiliser de coffre-fort de secrets, utilisez des variables d’environnement pour fournir les clés à vos applications back-end.
+- Ne placez pas de clés dans le code source ou dans les fichiers de configuration versionnés.
+- Accordez à chaque clé uniquement les autorisations dont elle a besoin, au lieu d’un accès complet.
+- Configurez des [politiques d’accès](https://docs.stripe.com/keys.md#access-policies) pour contrôler où vos clés peuvent être utilisées et bloquer automatiquement les menaces courantes.
+- [Changez les clés](https://docs.stripe.com/keys.md#rolling-keys) lorsque des membres de votre équipe ayant accès à ces clés quittent votre organisation.
+- Ne partagez pas vos clés par e-mail, messagerie instantanée ou tout autre canal non chiffré.
+
+Pour un guide complet, consultez les [bonnes pratiques en matière de gestion des clés API secrètes](https://docs.stripe.com/keys-best-practices.md). Nous maintenons également [une bibliothèque de compétences](https://github.com/stripe/ai/tree/main/skills) pour aider les agents d’IA à suivre ces bonnes pratiques.
+
+## Gérer vos clés API
+
+Les sections suivantes décrivent comment gérer les clés sur la page des clés d’API.
+
+### Afficher une clé secrète
+
+Lorsque vous créez une clé secrète en mode production, Stripe l’affiche une seule fois avant que vous ne l’enregistriez. Copiez la clé avant de l’enregistrer, car vous ne pourrez plus l’afficher par la suite. Stripe ne peut pas récupérer les clés que vous avez oubliées ou auxquelles vous avez perdu l’accès. Si vous perdez une clé, faites-la pivoter ou supprimez-la, puis créez-en une nouvelle.
+
+Dans l’environnement de test, vous pouvez toujours afficher les jetons des clés secrètes après leur création. Les clés publiables ne sont pas sensibles, c’est pourquoi elles sont affichées par défaut.
+
+> Stockez les clés sensibles dans un endroit sûr où vous ne risquez pas de les perdre, comme un coffre-fort de secrets fourni par votre plateforme. Ne placez pas de clés dans le code de votre application.
+
+### Limiter une clé API à certaines adresses IP
+
+Les [politiques d’accès](https://docs.stripe.com/keys.md#access-policies) ont remplacé les restrictions d’adresse IP.
+
+### Modifier le nom ou la note d’une clé API
+
+1. Sur la page [Clés API](https://dashboard.stripe.com/apikeys), cliquez sur le menu de débordement (⋯) de la clé que vous souhaitez modifier.
+2. Sélectionnez **Modifier la clé**.
+3. Effectuez les actions suivantes&nbsp;:
+   - Pour modifier le nom, saisissez un nouveau nom dans le champ **nom**.
+   - Pour modifier le texte de la note, saisissez le nouveau texte dans le champ **Note**.
+4. Cliquez sur **Enregistrer**.
+
+### Faire expirer une clé API
+
+Si vous faites expirer une clé secrète, vous devez en créer une nouvelle et mettre à jour le code qui utilise la clé expirée. Le code qui utilise la clé expirée ne peut plus effectuer d’appels à l’API.
+
+> Vous ne pouvez pas faire expirer une clé publique.
+
+1. Sur la page [Clés API](https://dashboard.stripe.com/apikeys), dans la liste **Clés API**, cliquez sur le menu de débordement (⋯) correspondant à la clé que vous souhaitez faire expirer.
+2. Sélectionnez **Expire key (faire expirer la clés)**.
+3. Dans la boîte de dialogue, cliquez sur **Expire key (Faire expirer la clé)**. Si vous ne souhaitez plus faire expirer la clé, cliquez sur **Cancel (Annuler)**.
+
+### Modifier une clé API
+
+La rotation d’une clé API entraîne son expiration et génère une clé de remplacement immédiatement opérationnelle, avec le même nom et les mêmes autorisations. Vous pouvez également programmer l’expiration d’une clé après un certain délai, ce qui vous permet de remplacer l’ancienne clé par la nouvelle dans votre code.
+
+Effectuez la rotation d’une clé d’API si&nbsp;:
+
+- Vous perdez une clé API secrète en mode production et vous ne pouvez pas la récupérer depuis le Dashboard.
+- Une clé API secrète a été compromise et vous devez la révoquer pour bloquer toute requête API potentiellement malveillante qui pourrait utiliser cette clé.
+- Si un membre de l’équipe ayant accès à la clé quitte votre organisation ou change de rôle.
+- Votre organisation exige une rotation périodique des clés.
+
+#### Effectuez une rotation en toute sécurité pour éviter les temps d’indisponibilité
+
+1. **Utilisez la période de grâce**&nbsp;: lorsque vous effectuez la rotation d’une clé dans le Dashboard, l’ancienne et la nouvelle clé fonctionnent pendant 7&nbsp;jours maximum. Cela vous permet de migrer progressivement sans temps d’indisponibilité. Si vous avez besoin de plus de 7&nbsp;jours, créez une nouvelle clé manuellement, effectuez la migration vers celle-ci, puis faites expirer l’ancienne lorsque vous avez terminé.
+2. **Déployez progressivement**&nbsp;: si possible, utilisez d’abord la nouvelle clé depuis un petit sous-ensemble de vos serveurs ou services, et surveillez les logs de vos serveurs pour y détecter d’éventuelles erreurs avant de poursuivre le déploiement.
+3. **Surveillez avant de révoquer**&nbsp;: avant que l’ancienne clé n’expire, [consultez ses logs de demandes](https://docs.stripe.com/keys.md#view-request-logs), et ne la faites expirer qu’une fois que son volume de demandes est resté à zéro pendant quelques heures ou quelques jours.
+
+#### Renouveler une clé API dans le Dashboard
+
+1. Sur la page [Clés API](https://dashboard.stripe.com/apikeys), cliquez sur le menu de débordement (⋯) de la clé que vous souhaitez renouveler.
+2. Sélectionnez **Rotation de la clé**.
+3. Sélectionnez une date d’expiration dans la liste déroulante **Expiration**. Si vous choisissez **Maintenant**, l’ancienne clé est supprimée. Si vous indiquez une heure, le temps restant avant l’expiration de la clé s’affiche sous le nom de la clé.
+4. Cliquez sur **Rotation de la clé API**.
+5. Cliquez sur la valeur de la clé pour la copier et l’enregistrer. En mode production, vous ne pourrez plus la récupérer par la suite.
+6. Dans le champ **Ajouter une note**, saisissez l’emplacement où vous avez enregistré la clé, puis cliquez sur **Effectuer la rotation**.
+
+### Rétablir l’accès d’une clé API
+
+Stripe peut limiter l’accès d’une clé API si celle-ci n’a pas été utilisée pour effectuer des transferts, des paiements ou mettre à jour des destinataires de paiement depuis plus de 180&nbsp;jours. Vous ne pouvez pas utiliser une clé à accès limité pour effectuer des paiements et des virements, ni pour créer des destinataires de paiement. Vous pouvez rétablir l’accès pour utiliser la clé normalement ou pour effectuer une action bloquée. Pour en savoir plus, consultez [Pourquoi ma clé API a-t-elle un accès limité](https://support.stripe.com/questions/why-does-my-api-key-have-limited-access).
+
+1. Sur la page [Clés API](https://dashboard.stripe.com/apikeys), cliquez sur le menu de débordement (⋯) de la clé que vous souhaitez restituer.
+2. Sélectionnez **Restaurer l’accès**.
+3. Cliquez sur **Restaurer**.
+
+## Afficher les logs des requêtes API pour une clé
+
+Pour [ouvrir les logs des requêtes API](https://docs.stripe.com/workbench/overview.md#request-logs), cliquez sur le menu de débordement (⋯) associé à une clé, puis sélectionnez **Afficher les logs des requêtes**. L’ouverture des logs vous redirige vers Workbench dans le Dashboard Stripe.
+
+## Passage en mode production
+
+Lorsque vous pouvez accepter des paiements réels, utilisez des clés API en mode production plutôt que des clés d’environnement de test. Sur la page des [clés API](https://dashboard.stripe.com/apikeys), passez du **mode environnement de test** au **mode production**. La page affiche désormais vos clés API en mode production.
+
+> #### Compléter la checklist de mise en production
+> 
+> Consultez la [checklist de mise en production](https://docs.stripe.com/get-started/checklist/go-live.md) complète pour vous assurer que votre intégration est prête pour la production.
+
+### Clés publiables (côté client)
+
+Copiez votre **clé publiable en mode production** (commençant par `pk_mode production_`), puis remplacez la clé `pk_test_` dans votre code côté client. Il est possible d’intégrer cette clé dans votre code ou vos applications en toute sécurité.
+
+### Clés secrètes (côté serveur)
+
+Les clés API côté serveur sont sensibles, veuillez donc consulter nos [bonnes pratiques de gestion des clés API secrètes](https://docs.stripe.com/keys-best-practices.md). Créez une clé secrète uniquement avec les autorisations dont votre code côté serveur a besoin pour limiter les dommages causés à votre entreprise si la clé est un jour exposée ou compromise.
+
+1. Avant de commencer à utiliser une clé en mode production dans votre application back-end, supprimez toutes les clés API codées en dur dans votre code. Utilisez plutôt un [coffre-fort de clés secrètes](https://docs.stripe.com/keys-best-practices.md#use-a-secrets-vault) pour fournir la clé d’environnement de test, et confirmez que votre application fonctionne toujours. Si votre plateforme ne propose pas de coffre-fort de clés secrètes, vous pouvez utiliser une variable d’environnement.
+2. [Créez une clé secrète en mode production](https://docs.stripe.com/keys.md#create-a-secret-key) avec les autorisations dont votre application a besoin. Pour afficher les appels à l’API effectués par une clé API d’environnement de test, cliquez sur le menu déroulant (⋯) à côté de la clé, puis cliquez sur **Afficher les logs de requêtes**. Vous pouvez également examiner votre code pour les appels au SDK Stripe et rechercher leurs autorisations correspondantes à l’étape de sélection des autorisations.
+3. Stockez la valeur de la clé de manière sécurisée dans votre environnement serveur.
+4. Configurez l’environnement de votre serveur pour fournir des clés en mode production plutôt que des clés d’environnement de test à votre application.
+
+#### Clés de signature webhook (côté serveur)
+
+Si vous utilisez des webhooks, mettez à jour l’URL de chaque endpoint de webhook et copiez le nouveau **secret de signature** dans la section [Webhooks](https://dashboard.stripe.com/webhooks) du Dashboard.
+
+Utilisez cette clé secrète de signature pour [vérifier que les événements sont envoyés par Stripe](https://docs.stripe.com/webhooks.md#verify-events) avant d’y donner suite. Sans vérification, un attaquant pourrait envoyer de faux événements de webhook à votre endpoint. Stripe envoie également les événements de webhook à partir d’une liste définie d’[adresses IP](https://docs.stripe.com/ips.md) que vous pouvez ajouter à la liste d’autorisation de votre serveur ou de votre pare-feu.
+
+## Politiques d’accès
+
+Vous pouvez restreindre l’accès à une clé en lui associant une politique d’accès. Si une personne tente d’envoyer une requête en utilisant une clé à laquelle elle n’a pas accès, Stripe bloque la requête et vous en informe.
+
+Configurez des politiques d’accès sur toutes les clés en mode production. Stripe vous informera de tout accès non autorisé, afin que vous puissiez effectuer la rotation d’une clé si elle a été utilisée en dehors de votre intégration et enquêter sur la manière dont elle a été exposée. Consultez la page [Se protéger contre la compromission de clés d’API](https://support.stripe.com/questions/protecting-against-compromised-api-keys) pour savoir quelles mesures prendre.
+
+Vous pouvez gérer les accès à votre intégration en attribuant différentes politiques à différentes clés. Par exemple, vous pouvez attribuer des politiques distinctes aux clés utilisées en environnement de test et en production.
+
+### Types de politiques d’accès
+
+Stripe prend en charge les types de politiques d’accès suivants&nbsp;:
+
+- **Adresses IP**&nbsp;: restreignez l’accès à une ou plusieurs adresses IPv4 ou plages CIDR spécifiques. Utilisez cette approche si vos serveurs disposent d’adresses IP fixes.
+- **Avancé**&nbsp;: limitez l’accès par numéro de système autonome (ASN), par pays, et bloquez certains types de sources à haut risque. Si vous n’utilisez pas d’adresses IP fixes, vous pouvez accorder l’accès à Stripe à partir de votre fournisseur de cloud en utilisant son ASN et son pays.
+
+Une politique d’accès avancée peut utiliser n’importe quelle combinaison des règles suivantes&nbsp;:
+
+- **ASN à autoriser**&nbsp;: les requêtes provenant des ASN spécifiés sont autorisées&nbsp;; toutes les autres sont bloquées.
+- **Pays**&nbsp;: les requêtes provenant des pays spécifiés sont autorisées&nbsp;; toutes les autres sont bloquées.
+- **Sources**&nbsp;: les requêtes provenant des sources sélectionnées sont bloquées. Vous pouvez sélectionner les sources suivantes&nbsp;:
+  - **VPN anonymes**&nbsp;: services VPN tiers vendus pour la confidentialité et l’anonymat (hors VPN d’entreprise). Envisagez de les bloquer si vous n’utilisez pas de VPN pour accéder à l’API Stripe.
+  - **Proxys publics**&nbsp;: serveurs proxy ouverts issus de listes publiques. Envisagez de les bloquer si vous n’utilisez pas de proxys publics pour accéder à l’API Stripe.
+  - **Proxys résidentiels**&nbsp;: proxys associés aux FAI résidentiels. Envisagez de les bloquer si vous n’utilisez pas de FAI résidentiels pour accéder à l’API Stripe.
+  - **Nœuds de sortie Tor**&nbsp;: trafic provenant du réseau Tor. Envisagez de les bloquer si vous n’accédez pas à l’API Stripe via Tor.
+
+La sélection de plusieurs règles les combine à l’aide d’une logique ET. Par exemple, si vous autorisez l’ASN&nbsp;16509 (Amazon), autorisez les États-Unis et bloquez les nœuds de sortie Tor, alors la politique autorise uniquement les requêtes provenant d’adresses IP d’AWS situées aux États-Unis qui ne sont pas connues comme étant des nœuds de sortie Tor. Elle bloque toutes les autres requêtes.
+
+### Créer une politique d’accès
+
+Pour créer une politique d’accès, accédez à la page [Politiques d’accès](https://dashboard.stripe.com/api-access-policies) dans votre Dashboard et suivez ces étapes&nbsp;:
+
+1. Cliquez sur **+ Créer une politique**.
+2. Saisissez un nom (par exemple, «&nbsp;Serveurs de production&nbsp;») et une description facultative.
+3. Vous pouvez sélectionner **Politique par défaut pour les nouvelles clés** pour appliquer automatiquement cette politique aux clés que vous créerez ultérieurement. Si vous avez déjà une politique par défaut, cette politique la remplace.
+4. Sélectionnez **Adresses IP** ou **Avancé**.
+5. Selon le type sélectionné, configurez la politique&nbsp;:
+   - **Adresses IP**&nbsp;: saisissez une ou plusieurs adresses&nbsp;IPv4 publiques valides ou plages CIDR. Par exemple, `192.0.2.0/24` couvre la plage 192.0.2.0–192.0.2.255.
+   - **Avancé**&nbsp;: précisez n’importe quelle combinaison d’ASN à autoriser, de pays à autoriser et de sources à bloquer, tel que décrit dans la section [Types de politiques d’accès](https://docs.stripe.com/keys.md#access-policy-types).
+6. Cliquez sur **Suivant**.
+7. Sélectionnez les clés existantes que la politique doit protéger. La politique remplace toute liste d’adresses IP autorisées définie pour les clés sélectionnées.
+8. Cliquez sur **Continuer**.
+9. Vérifiez les détails de la politique, puis cliquez sur **Créer une politique**.
+10. Si vous êtes invité à vous identifier, suivez les instructions à l’écran.
+
+Si la création a réussi, la nouvelle politique s’affiche dans la liste.
+
+### Appliquer ou supprimer une politique d’accès
+
+Pour appliquer une politique d’accès à une clé API, accédez à la page des [clés API](https://dashboard.stripe.com/apikeys) dans le Dashboard et suivez ces étapes&nbsp;:
+
+1. Dans la liste des **clés API**, trouvez la clé que vous souhaitez mettre à jour et ouvrez son menu déroulant (⋯).
+2. Sélectionnez **Gérer la politique d’accès**.
+3. Dans la liste déroulante **Politique d’accès**, sélectionnez la politique souhaitée.
+4. Vérifiez les détails de la politique sélectionnée, puis cliquez sur **Enregistrer**.
+5. Si vous êtes invité à vous identifier, suivez les instructions à l’écran.
+
+Pour supprimer une politique d’accès d’une clé API, accédez à la page [Clés API](https://dashboard.stripe.com/apikeys) dans votre Dashboard et suivez ces étapes&nbsp;:
+
+1. Dans la liste des **clés API**, trouvez la clé que vous souhaitez mettre à jour et ouvrez son menu déroulant (⋯).
+2. Sélectionnez **Gérer la politique d’accès**.
+3. Dans le menu déroulant **Politique d’accès**, sélectionnez **Aucune**, puis cliquez sur **Enregistrer**.
+
+### Mettre à jour une politique d’accès
+
+Pour apporter des modifications à une politique d’accès, accédez à la page [Politiques d’accès](https://dashboard.stripe.com/api-access-policies) dans votre Dashboard et suivez ces étapes&nbsp;:
+
+1. Trouvez la politique que vous souhaitez modifier et ouvrez son menu de débordement (⋯).
+2. Sélectionnez **Modifier la politique**.
+3. Mettez à jour les options de la politique comme décrit dans [Créer une politique d’accès](https://docs.stripe.com/keys.md#create-an-access-policy), puis cliquez sur **Suivant**.
+4. Vérifiez les détails de la politique, puis cliquez sur **Enregistrer**.
+5. Si vous êtes invité à vous identifier, suivez les instructions à l’écran.
+
+Lorsque vous mettez à jour une politique d’accès, les modifications s’appliquent immédiatement à toutes les clés API auxquelles elle est attribuée.
+
+### Supprimer une politique d’accès
+
+Pour supprimer une politique d’accès, accédez à la page des [politiques d’accès](https://dashboard.stripe.com/api-access-policies) dans le Dashboard et suivez ces étapes&nbsp;:
+
+1. Trouvez la politique que vous souhaitez supprimer et ouvrez son menu de débordement (⋯).
+2. Sélectionnez **Supprimer la politique**.
+3. Vérifiez la boîte de dialogue de confirmation pour comprendre l’impact de la suppression, puis cliquez sur **Supprimer la politique**.
+
+La suppression d’une politique d’accès la supprime immédiatement de toutes les clés API auxquelles elle a été appliquée. Ces clés autorisent les requêtes provenant de n’importe quelle source jusqu’à ce que vous leur appliquiez une autre politique.
+
+## See also
+
+- [Bonnes pratiques pour gérer les clés secrètes d’API](https://docs.stripe.com/keys-best-practices.md)
+- [Demandes d’approbation](https://docs.stripe.com/account/approvals.md)
+- [Protéger vos clés API contre la compromission](https://support.stripe.com/questions/protecting-against-compromised-api-keys)
+- [Pourquoi ma clé API a-t-elle un accès limité&nbsp;?](https://support.stripe.com/questions/why-does-my-api-key-have-limited-access)
+- [Tester votre intégration](https://docs.stripe.com/testing.md)

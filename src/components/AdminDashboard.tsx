@@ -266,8 +266,16 @@ export default function AdminDashboard({
   const handleSaveStripeKeys = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await updateStripeAdminKeys(stripeKeyForm);
-      triggerToast('Clés Stripe enregistrées. Audit automatique en cours...');
+      const result = await updateStripeAdminKeys(stripeKeyForm);
+      if (!result.success) {
+        triggerToast(result.message || 'Validation Stripe refusée.');
+        return;
+      }
+      setStripeKeyForm({ restrictedKey: '', publishableKey: '', webhookSecret: '' });
+      if (result.config) {
+        setStripeConfig(result.config);
+      }
+      triggerToast('Configuration appliquée en mémoire. Vérification en cours...');
       await handleAuditPolicies();
     } catch (e: any) {
       triggerToast(e.message || 'Échec de l’enregistrement des clés Stripe.');
@@ -494,13 +502,13 @@ export default function AdminDashboard({
               <div className="bg-[#0B1528] border border-slate-800 rounded-2xl p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
                   <div className="flex items-center gap-2">
-                    <KeyRound className="w-5 h-5 text-indigo-400" />
+                    <KeyRound className="w-5 h-5 text-blue-400" />
                     <div>
                       <h3 className="font-bold text-white text-sm">
-                        Contrôle des Politiques d'Accès Stripe (Restricted API Keys)
+                        Clés API & Politiques d’accès Stripe (Moindre privilège)
                       </h3>
                       <p className="text-[11px] text-slate-400">
-                        Protection stricte : principe du moindre privilège sans clé secrète globale (Secret Key)
+                        Privilégiez une clé restreinte (rk_) avec politique d’accès dédiée et sans autorisations à risque élevé.
                       </p>
                     </div>
                   </div>
@@ -516,58 +524,157 @@ export default function AdminDashboard({
                   </button>
                 </div>
 
+                {/* Current Key Status Summary */}
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px]">
+                  <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3">
+                    <div className="text-slate-400">Statut clé serveur</div>
+                    <div className={`font-bold mt-0.5 ${stripeConfig?.isConfigured ? 'text-emerald-400' : 'text-amber-400'}`}>
+                      {stripeConfig?.isConfigured ? (stripeConfig.keyPrefix || 'Configurée') : 'Non configurée'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3">
+                    <div className="text-slate-400">Type de clé</div>
+                    <div className="font-bold text-white mt-0.5">
+                      {stripeConfig?.keyType === 'restricted'
+                        ? 'Restreinte (rk_)'
+                        : stripeConfig?.keyType === 'org'
+                          ? 'Organisation (sk_org_)'
+                          : stripeConfig?.keyType === 'standard'
+                            ? 'Standard (sk_)'
+                            : 'Aucune'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3">
+                    <div className="text-slate-400">Environnement</div>
+                    <div className="font-bold text-white mt-0.5">
+                      {!stripeConfig?.isConfigured ? '—' : stripeConfig.isLive ? 'Production (live)' : 'Test (sandbox)'}
+                    </div>
+                  </div>
+                  <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3">
+                    <div className="text-slate-400">Signature webhook</div>
+                    <div className={`font-bold mt-0.5 ${stripeConfig?.hasWebhookSecret ? 'text-emerald-400' : 'text-amber-400'}`}>
+                      {stripeConfig?.hasWebhookSecret ? 'Configurée (whsec_)' : 'Manquante'}
+                    </div>
+                  </div>
+                </div>
+
+                {stripeConfig?.modeMismatch && (
+                  <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 text-xs flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
+                    <span>Incohérence détectée : la clé secrète et la clé publiable ne sont pas dans le même mode (test vs live).</span>
+                  </div>
+                )}
+
+                {/* Minimal Least-Privilege Permissions Matrix */}
+                <div className="bg-slate-900/50 border border-slate-800 rounded-xl p-3.5 space-y-2 text-[11px]">
+                  <div className="font-bold text-slate-200">Autorisations minimales requises sur votre clé restreinte (rk_) :</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    <div className="text-slate-300"><span className="font-bold text-blue-300">Customers</span> : Écriture</div>
+                    <div className="text-slate-300"><span className="font-bold text-blue-300">Checkout Sessions</span> : Écriture</div>
+                    <div className="text-slate-300"><span className="font-bold text-blue-300">Subscriptions</span> : Lecture</div>
+                    <div className="text-slate-300"><span className="font-bold text-blue-300">Customer Portal</span> : Écriture</div>
+                    <div className="text-slate-300"><span className="font-bold text-slate-400">Invoices / Webhooks</span> : Aucune</div>
+                    <div className="text-slate-300"><span className="font-bold text-amber-300">Risque élevé (Payouts/IAM...)</span> : Aucune</div>
+                  </div>
+                </div>
+
                 {/* Audit Result Display */}
                 {policyAuditResult && (
                   <div
-                    className={`p-4 rounded-xl border text-xs space-y-2 ${
+                    className={`p-4 rounded-xl border text-xs space-y-2.5 ${
                       policyAuditResult.accessPolicyCompliant
                         ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
                         : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
                     }`}
                   >
-                    <div className="flex items-center gap-2 font-bold">
-                      {policyAuditResult.accessPolicyCompliant ? (
-                        <>
-                          <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                          <span>Politique 100% Conforme aux Recommandations Stripe</span>
-                        </>
-                      ) : (
-                        <>
-                          <AlertTriangle className="w-4 h-4 text-amber-400" />
-                          <span>Audit : Des ajustements sont recommandés sur la clé restreinte</span>
-                        </>
-                      )}
+                    <div className="flex items-center justify-between gap-2 font-bold">
+                      <div className="flex items-center gap-2">
+                        {policyAuditResult.accessPolicyCompliant ? (
+                          <>
+                            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                            <span>Politique conforme aux recommandations Stripe</span>
+                          </>
+                        ) : (
+                          <>
+                            <AlertTriangle className="w-4 h-4 text-amber-400" />
+                            <span>Audit : ajustements recommandés sur la configuration Stripe</span>
+                          </>
+                        )}
+                      </div>
+                      <span className="text-[11px] font-mono">Score : {policyAuditResult.complianceScore}/100</span>
                     </div>
-                    <p className="text-[11px] text-slate-300">{policyAuditResult.message}</p>
+                    <p className="text-[11px] text-slate-200">{policyAuditResult.message}</p>
+
+                    {policyAuditResult.diagnostics.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                        {policyAuditResult.diagnostics.map((d) => (
+                          <div key={d.resource} className="bg-slate-900/60 border border-slate-700/60 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-slate-200 truncate">{d.resource}</span>
+                            <span className={`font-bold shrink-0 ${
+                              d.status === 'granted' ? 'text-emerald-400' : d.status === 'denied' ? 'text-rose-400' : 'text-amber-300'
+                            }`}>
+                              {d.status === 'granted' ? 'OK' : d.status === 'denied' ? 'Refusé' : 'Inconnu'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {policyAuditResult.recommendations.length > 0 && (
+                      <ul className="list-disc pl-4 space-y-1 text-[11px] text-slate-300 pt-1">
+                        {policyAuditResult.recommendations.map((rec, idx) => (
+                          <li key={idx}>{rec}</li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 )}
 
-                {/* Form to update keys if needed */}
-                <form onSubmit={handleSaveStripeKeys} className="space-y-3 text-xs pt-2">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {/* Form to test keys in server memory */}
+                <form onSubmit={handleSaveStripeKeys} className="space-y-3 text-xs pt-2 border-t border-slate-800">
+                  <p className="text-[11px] text-slate-400">
+                    Test en mémoire serveur uniquement : pour conserver vos clés après redémarrage, ajoutez-les dans <strong className="text-slate-200">Settings → Secrets</strong>.
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     <div>
                       <label className="block text-slate-400 font-bold mb-1">
-                        Clé Restreinte (rk_live_... ou rk_test_...)
+                        Clé Restreinte (rk_test_... / rk_live_...)
                       </label>
                       <input
                         type={showKeySecrets ? 'text' : 'password'}
+                        autoComplete="off"
                         value={stripeKeyForm.restrictedKey}
                         onChange={e => setStripeKeyForm({ ...stripeKeyForm, restrictedKey: e.target.value })}
-                        placeholder="rk_live_51P..."
-                        className="w-full bg-slate-900 border border-slate-750 rounded-xl p-2.5 text-white font-mono text-[11px] focus:outline-none focus:border-blue-500"
+                        placeholder="rk_test_..."
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white font-mono text-[11px] focus:outline-none focus:border-blue-500"
                       />
                     </div>
 
                     <div>
                       <label className="block text-slate-400 font-bold mb-1">
-                        Clé Publique (pk_live_... ou pk_test_...)
+                        Clé Publiable (pk_test_... / pk_live_...)
                       </label>
                       <input
                         type="text"
+                        autoComplete="off"
                         value={stripeKeyForm.publishableKey}
                         onChange={e => setStripeKeyForm({ ...stripeKeyForm, publishableKey: e.target.value })}
-                        placeholder="pk_live_51P..."
-                        className="w-full bg-slate-900 border border-slate-750 rounded-xl p-2.5 text-white font-mono text-[11px] focus:outline-none focus:border-blue-500"
+                        placeholder="pk_test_..."
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white font-mono text-[11px] focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-400 font-bold mb-1">
+                        Secret Webhook (whsec_...)
+                      </label>
+                      <input
+                        type={showKeySecrets ? 'text' : 'password'}
+                        autoComplete="off"
+                        value={stripeKeyForm.webhookSecret}
+                        onChange={e => setStripeKeyForm({ ...stripeKeyForm, webhookSecret: e.target.value })}
+                        placeholder="whsec_..."
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white font-mono text-[11px] focus:outline-none focus:border-blue-500"
                       />
                     </div>
                   </div>
@@ -579,14 +686,14 @@ export default function AdminDashboard({
                       className="text-slate-400 hover:text-white text-xs flex items-center gap-1 cursor-pointer"
                     >
                       {showKeySecrets ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      <span>{showKeySecrets ? 'Masquer les clés' : 'Afficher les clés'}</span>
+                      <span>{showKeySecrets ? 'Masquer les secrets' : 'Afficher les secrets'}</span>
                     </button>
 
                     <button
                       type="submit"
                       className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl cursor-pointer shadow-md"
                     >
-                      Sauvegarder et auditer
+                      Valider et auditer
                     </button>
                   </div>
                 </form>

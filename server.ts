@@ -61,32 +61,201 @@ try {
 // CONFIGURATION DES SECRETS STRIPE (Google AI Studio → Settings → Secrets)
 // -------------------------------------------------------------
 // Ajoutez les variables suivantes dans Google AI Studio (Settings → Secrets) :
-//   - STRIPE_SECRET_KEY     (ou STRIPE_RESTRICTED_KEY `rk_live_...` / `rk_test_...`)
+//   - STRIPE_RESTRICTED_KEY (`rk_test_...` / `rk_live_...`, RECOMMANDÉ) ou STRIPE_SECRET_KEY (`sk_...`)
 //   - STRIPE_WEBHOOK_SECRET (`whsec_...`)
-//   - VITE_STRIPE_PUBLISHABLE_KEY (optionnel, clé publique `pk_...`)
-// Les clés secrètes NE SONT JAMAIS exposées au navigateur.
+//   - VITE_STRIPE_PUBLISHABLE_KEY (optionnel, clé publique `pk_test_...` / `pk_live_...`)
+// Les clés secrètes NE SONT JAMAIS exposées au navigateur ni journalisées.
+type StripeKeyKind = 'restricted' | 'standard' | 'org' | 'none';
+type StripeKeyMode = 'live' | 'test' | 'none';
+
+const STRIPE_SECRET_KEY_REGEX = /^(rk|sk_org|sk)_(live|test)_[A-Za-z0-9_]+$/;
+const STRIPE_PUBLISHABLE_KEY_REGEX = /^pk_(live|test)_[A-Za-z0-9_]+$/;
+const STRIPE_WEBHOOK_SECRET_REGEX = /^whsec_[A-Za-z0-9_]+$/;
+
+const STRIPE_REQUIRED_PERMISSIONS_DOC = [
+  { resource: 'Customers', permission: 'Write' as const, note: 'Créer, lire et mettre à jour la fiche client Stripe.' },
+  { resource: 'Checkout Sessions', permission: 'Write' as const, note: 'Créer et vérifier les sessions de paiement.' },
+  { resource: 'Subscriptions', permission: 'Read' as const, note: 'Lire et synchroniser le statut des abonnements.' },
+  { resource: 'Customer Portal', permission: 'Write' as const, note: 'Ouvrir le portail client de facturation en libre-service.' },
+  { resource: 'Invoices / Webhook Endpoints', permission: 'None' as const, note: 'Non requis par le code serveur (les webhooks sont vérifiés localement via whsec_).' },
+  { resource: 'Autorisations à risque élevé', permission: 'None' as const, note: 'Payouts, Transfers, Issuing, Connect, API Keys/IAM et Identity doivent rester désactivées.' },
+];
+
+function classifyStripeSecretKey(key: string): { valid: boolean; kind: StripeKeyKind; mode: StripeKeyMode } {
+  const cleaned = key.trim();
+  if (!cleaned) return { valid: false, kind: 'none', mode: 'none' };
+  const match = cleaned.match(/^(rk|sk_org|sk)_(live|test)_[A-Za-z0-9_]+$/);
+  if (!match) return { valid: false, kind: 'none', mode: 'none' };
+  const kind: StripeKeyKind = match[1] === 'rk' ? 'restricted' : (match[1] === 'sk_org' ? 'org' : 'standard');
+  const mode: StripeKeyMode = match[2] === 'live' ? 'live' : 'test';
+  return { valid: true, kind, mode };
+}
+
+function classifyStripePublishableKey(key: string): { valid: boolean; mode: StripeKeyMode } {
+  const cleaned = key.trim();
+  if (!cleaned) return { valid: false, mode: 'none' };
+  const match = cleaned.match(/^pk_(live|test)_[A-Za-z0-9_]+$/);
+  if (!match) return { valid: false, mode: 'none' };
+  return { valid: true, mode: match[1] === 'live' ? 'live' : 'test' };
+}
+
+function getSafePublishableKey(rawKey: string): string {
+  return STRIPE_PUBLISHABLE_KEY_REGEX.test(rawKey.trim()) ? rawKey.trim() : '';
+}
+
+function hasStripeModeMismatch(secretKey: string, pubKey: string): boolean {
+  const sec = classifyStripeSecretKey(secretKey);
+  const pub = classifyStripePublishableKey(pubKey);
+  return sec.valid && pub.valid && sec.mode !== pub.mode;
+}
+
+function maskKeyPrefixOnly(key: string): string {
+  const info = classifyStripeSecretKey(key);
+  if (!info.valid) return '';
+  const prefix = info.kind === 'restricted' ? 'rk' : (info.kind === 'org' ? 'sk_org' : 'sk');
+  return `${prefix}_${info.mode}_...`;
+}
+
+function mapStripeErrorToResponse(err: any, fallbackMessage: string, permissionHint?: string): {
+  status: number;
+  body: {
+    error: string;
+    code?: string;
+    type?: string;
+    accessPolicyBlocked?: boolean;
+    accessPolicyHint?: string;
+  };
+} {
+  const rawType = typeof err?.type === 'string' ? err.type : '';
+  const rawCode = typeof err?.code === 'string' ? err.code : '';
+  const rawMsg = typeof err?.message === 'string' ? err.message : '';
+  const lowerMsg = rawMsg.toLowerCase();
+  const statusCode = Number(err?.statusCode || 0);
+
+  const isAccessPolicyBlocked =
+    lowerMsg.includes('access policy') ||
+    lowerMsg.includes('ip address') ||
+    lowerMsg.includes('not allowed') ||
+    lowerMsg.includes('restricted') && lowerMsg.includes('policy');
+
+  if (rawType === 'StripeAuthenticationError' || rawCode === 'api_key_expired' || statusCode === 401) {
+    return {
+      status: 502,
+      body: {
+        error: rawCode === 'api_key_expired'
+          ? 'La clé API Stripe configurée a expiré. Effectuez une rotation dans le Dashboard Stripe puis mettez à jour Settings → Secrets.'
+          : 'Authentification Stripe refusée : vérifiez la validité de la clé secrète ou restreinte dans Settings → Secrets.',
+        code: rawCode || undefined,
+        type: rawType || undefined,
+      },
+    };
+  }
+
+  if (rawType === 'StripePermissionError' || statusCode === 403 || isAccessPolicyBlocked) {
+    return {
+      status: 403,
+      body: {
+        error: isAccessPolicyBlocked
+          ? 'Requête bloquée par la politique d’accès Stripe (IP, ASN, pays ou source réseau). Vérifiez la politique associée à la clé dans le Dashboard Stripe.'
+          : 'Permission Stripe insuffisante pour cette opération. Ajustez les autorisations de la clé restreinte (rk_).',
+        code: rawCode || undefined,
+        type: rawType || undefined,
+        accessPolicyBlocked: isAccessPolicyBlocked,
+        accessPolicyHint: permissionHint || 'Consultez https://docs.stripe.com/keys#access-policies.',
+      },
+    };
+  }
+
+  if (rawType === 'StripeRateLimitError' || statusCode === 429) {
+    return {
+      status: 429,
+      body: {
+        error: 'Limite de requêtes Stripe temporairement atteinte. Veuillez réessayer dans quelques instants.',
+        code: rawCode || undefined,
+        type: rawType || undefined,
+      },
+    };
+  }
+
+  if (rawType === 'StripeInvalidRequestError' || statusCode === 400) {
+    return {
+      status: 400,
+      body: {
+        error: fallbackMessage,
+        code: rawCode || undefined,
+        type: rawType || undefined,
+        accessPolicyHint: permissionHint,
+      },
+    };
+  }
+
+  if (rawType === 'StripeConnectionError') {
+    return {
+      status: 502,
+      body: {
+        error: 'Impossible de joindre l’API Stripe pour le moment. Réessayez sous peu.',
+        code: rawCode || undefined,
+        type: rawType || undefined,
+      },
+    };
+  }
+
+  return {
+    status: 500,
+    body: {
+      error: fallbackMessage,
+      code: rawCode || undefined,
+      type: rawType || undefined,
+      accessPolicyHint: permissionHint,
+    },
+  };
+}
+
 let stripeApiKey = (process.env.STRIPE_RESTRICTED_KEY || process.env.STRIPE_SECRET_KEY || '').trim();
-let stripePublishableKey = (process.env.VITE_STRIPE_PUBLISHABLE_KEY || process.env.STRIPE_PUBLISHABLE_KEY || '').trim();
+const rawEnvPublishableKey = (process.env.VITE_STRIPE_PUBLISHABLE_KEY || process.env.STRIPE_PUBLISHABLE_KEY || '').trim();
+let stripePublishableKey = getSafePublishableKey(rawEnvPublishableKey);
 let stripeWebhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+
+if (rawEnvPublishableKey && !stripePublishableKey) {
+  console.warn('[Stripe Server] VITE_STRIPE_PUBLISHABLE_KEY ignorée : format invalide (une clé publiable doit commencer par pk_test_ ou pk_live_).');
+}
+if (stripeWebhookSecret && !STRIPE_WEBHOOK_SECRET_REGEX.test(stripeWebhookSecret)) {
+  console.warn('[Stripe Server] STRIPE_WEBHOOK_SECRET ignoré : format invalide (doit commencer par whsec_).');
+  stripeWebhookSecret = '';
+}
 
 let stripe: Stripe | null = null;
 
 function initStripeClient(apiKey: string) {
-  if (apiKey) {
-    stripe = new Stripe(apiKey, {
-      apiVersion: '2025-02-24.acacia' as any,
-      timeout: 10_000,
-      maxNetworkRetries: 1,
-      appInfo: {
-        name: 'StartBill SaaS',
-        version: '1.0.0',
-      },
-    });
-    const keyType = apiKey.startsWith('rk_') ? 'Restricted Key (Access Policy Protected)' : 'Standard Secret Key';
-    console.log(`[Stripe Server] Initialized with ${keyType}`);
-  } else {
+  const cleaned = apiKey.trim();
+  const info = classifyStripeSecretKey(cleaned);
+  if (!cleaned) {
     stripe = null;
     console.warn('[Stripe Server] No Stripe Secret/Restricted Key configured.');
+    return;
+  }
+  if (!info.valid) {
+    stripe = null;
+    console.error('[Stripe Server] Clé Stripe invalide : format attendu rk_, sk_ ou sk_org_ suivi de _test_ ou _live_.');
+    return;
+  }
+  stripe = new Stripe(cleaned, {
+    apiVersion: '2025-02-24.acacia' as any,
+    timeout: 10_000,
+    maxNetworkRetries: 1,
+    appInfo: {
+      name: 'StartBill SaaS',
+      version: '1.0.0',
+    },
+  });
+  const label = info.kind === 'restricted'
+    ? 'Restricted Key (Least-Privilege)'
+    : info.kind === 'org'
+      ? 'Organization API Key (prefer account-scoped rk_)'
+      : 'Standard Secret Key (prefer restricted rk_)';
+  console.log(`[Stripe Server] Initialized with ${label} [${info.mode.toUpperCase()}]`);
+  if (hasStripeModeMismatch(cleaned, stripePublishableKey)) {
+    console.warn('[Stripe Server] Incohérence de mode détectée entre la clé secrète et la clé publiable (test vs live).');
   }
 }
 
@@ -100,14 +269,6 @@ const geminiAi = geminiApiKey
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     })
   : null;
-
-function maskKey(key: string): string {
-  if (!key) return '';
-  if (key.length <= 10) return key.slice(0, 3) + '...';
-  const prefix = key.slice(0, 7);
-  const suffix = key.slice(-4);
-  return `${prefix}...${suffix}`;
-}
 
 // Bounded idempotency & server-verified Stripe billing caches
 const WEBHOOK_EVENT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -974,21 +1135,26 @@ app.get('/api/admin/verify', (req: AuthenticatedRegionRequest, res: Response) =>
 });
 
 // -------------------------------------------------------------
-// 2. STRIPE CONFIG STATUS
+// 2. STRIPE CONFIG STATUS (métadonnées publiques uniquement — aucun secret exposé)
 // -------------------------------------------------------------
 app.get('/api/stripe/config', publicConfigRateLimiter, (_req: Request, res: Response) => {
-  const isConfigured = Boolean(stripeApiKey);
-  const isRestricted = stripeApiKey.startsWith('rk_');
-  const isLive = stripeApiKey.includes('_live_');
+  const keyInfo = classifyStripeSecretKey(stripeApiKey);
+  const safePubKey = getSafePublishableKey(stripePublishableKey);
+  const isConfigured = keyInfo.valid && Boolean(stripe);
+  const isRestricted = keyInfo.kind === 'restricted';
+  const isLive = keyInfo.mode === 'live';
+  const modeMismatch = hasStripeModeMismatch(stripeApiKey, safePubKey);
 
   res.json({
-    publishableKey: stripePublishableKey,
+    publishableKey: safePubKey,
     isConfigured,
-    keyType: isRestricted ? 'restricted' : (isConfigured ? 'standard' : 'none'),
-    keyPrefix: maskKey(stripeApiKey),
+    keyType: isConfigured ? keyInfo.kind : 'none',
+    mode: isConfigured ? keyInfo.mode : 'none',
+    keyPrefix: isConfigured ? maskKeyPrefixOnly(stripeApiKey) : '',
     isLive,
-    hasWebhookSecret: Boolean(stripeWebhookSecret),
-    accessPolicyCompliant: isRestricted,
+    hasWebhookSecret: Boolean(stripeWebhookSecret && STRIPE_WEBHOOK_SECRET_REGEX.test(stripeWebhookSecret)),
+    modeMismatch,
+    accessPolicyCompliant: isConfigured && isRestricted && !modeMismatch,
     documentation: 'https://docs.stripe.com/keys#access-policies',
   });
 });
@@ -1005,27 +1171,46 @@ app.post('/api/stripe/verify-access-policies', adminRateLimiter, requireFirebase
       return;
     }
     const candidateKey = typeof rawCandidateKey === 'string' ? rawCandidateKey.trim() : '';
-    if (candidateKey && !/^(rk|sk)_(live|test)_[A-Za-z0-9_]+$/.test(candidateKey)) {
-      res.status(400).json({ success: false, error: 'La clé Stripe doit commencer par rk_ ou sk_.' });
-      return;
+    if (candidateKey) {
+      if (STRIPE_PUBLISHABLE_KEY_REGEX.test(candidateKey) || STRIPE_WEBHOOK_SECRET_REGEX.test(candidateKey)) {
+        res.status(400).json({
+          success: false,
+          error: 'Veuillez fournir une clé secrète serveur (rk_..., sk_... ou sk_org_...), pas une clé publique ni un secret webhook.',
+        });
+        return;
+      }
+      if (!STRIPE_SECRET_KEY_REGEX.test(candidateKey)) {
+        res.status(400).json({
+          success: false,
+          error: 'La clé Stripe doit commencer par rk_test_, rk_live_, sk_test_, sk_live_, sk_org_test_ ou sk_org_live_.',
+        });
+        return;
+      }
     }
-    const keyToTest = candidateKey || stripeApiKey;
 
-    if (!keyToTest) {
+    const keyToTest = candidateKey || stripeApiKey;
+    const keyInfo = classifyStripeSecretKey(keyToTest);
+
+    if (!keyToTest || !keyInfo.valid) {
       res.json({
         success: false,
         isConfigured: false,
         keyType: 'none',
+        mode: 'none',
         isLive: false,
+        modeMismatch: false,
+        accessPolicyBlocked: false,
         complianceScore: 0,
         accessPolicyCompliant: false,
-        message: 'Aucune clé Stripe configurée. Veuillez fournir une clé restreinte (rk_live_... ou rk_test_...).',
+        message: 'Aucune clé Stripe valide configurée. Ajoutez STRIPE_RESTRICTED_KEY (rk_test_... ou rk_live_...) dans Settings → Secrets.',
         diagnostics: [],
         recommendations: [
-          'Créez une clé restreinte sur le Stripe Dashboard : Développeurs > Clés API > Créer une clé restreinte.',
-          'Consultez la documentation : https://docs.stripe.com/keys#access-policies',
-          'Accordez uniquement les permissions Checkout Sessions, Customers, Subscriptions, Portal et Invoices.',
+          'Créez une clé restreinte (rk_) dans Dashboard Stripe > Clés API > Créer une clé secrète.',
+          'Accordez uniquement : Customers (Écriture), Checkout Sessions (Écriture), Subscriptions (Lecture) et Customer Portal (Écriture).',
+          'Laissez toutes les autorisations à risque élevé désactivées (Payouts, Transfers, Issuing, Connect, IAM, Identity).',
+          'Associez une politique d’accès (IP ou ASN/pays + blocage VPN/proxy/Tor) à toute clé en mode production.',
         ],
+        requiredPermissions: STRIPE_REQUIRED_PERMISSIONS_DOC,
         testedAt: new Date().toISOString(),
         documentationUrl: 'https://docs.stripe.com/keys#access-policies',
       });
@@ -1040,25 +1225,26 @@ app.post('/api/stripe/verify-access-policies', adminRateLimiter, requireFirebase
         })
       : stripe;
     if (!testStripeInstance) {
-      res.status(500).json({ error: 'Instance Stripe indisponible' });
+      res.status(500).json({ success: false, error: 'Instance Stripe indisponible.' });
       return;
     }
 
-    const isRestricted = keyToTest.startsWith('rk_');
-    const isLive = keyToTest.includes('_live_');
+    const isRestricted = keyInfo.kind === 'restricted';
+    const isLive = keyInfo.mode === 'live';
+    const modeMismatch = hasStripeModeMismatch(keyToTest, stripePublishableKey);
     const diagnostics: Array<{
       resource: string;
       category: string;
       requiredPermission: 'Write' | 'Read' | 'None';
       status: 'granted' | 'denied' | 'skipped' | 'unknown';
       message: string;
-      details?: string;
     }> = [];
 
     let grantedCount = 0;
     let totalChecks = 0;
+    let accessPolicyBlocked = false;
+    let keyExpiredOrInvalid = false;
 
-    // Helper to evaluate API check against Access Policy
     async function evaluateResource(
       resourceName: string,
       category: string,
@@ -1073,207 +1259,276 @@ app.post('/api/stripe/verify-access-policies', adminRateLimiter, requireFirebase
           category,
           requiredPermission: required,
           status: 'granted',
-          message: 'Permission active et autorisée par la politique d’accès.',
+          message: 'Autorisée par la clé et la politique d’accès.',
         });
         grantedCount++;
       } catch (err: any) {
+        const lowerMsg = String(err?.message || '').toLowerCase();
+        const isPolicyBlock =
+          lowerMsg.includes('access policy') ||
+          lowerMsg.includes('ip address') ||
+          lowerMsg.includes('not allowed');
         const isPermissionDenied =
-          err.type === 'StripePermissionError' ||
-          err.statusCode === 403 ||
-          err.message?.toLowerCase().includes('permission') ||
-          err.message?.toLowerCase().includes('policy') ||
-          err.message?.toLowerCase().includes('not allowed');
+          err?.type === 'StripePermissionError' ||
+          err?.statusCode === 403 ||
+          lowerMsg.includes('permission') ||
+          isPolicyBlock;
 
-        if (isPermissionDenied) {
+        if (isPolicyBlock) {
+          accessPolicyBlocked = true;
+        }
+
+        if (err?.code === 'api_key_expired' || err?.type === 'StripeAuthenticationError' || err?.statusCode === 401) {
+          keyExpiredOrInvalid = true;
           diagnostics.push({
             resource: resourceName,
             category,
             requiredPermission: required,
             status: 'denied',
-            message: 'Accès refusé par la politique d’accès Stripe.',
-            details: err.message,
+            message: err?.code === 'api_key_expired'
+              ? 'Clé API expirée : effectuez une rotation dans le Dashboard Stripe.'
+              : 'Clé API invalide ou révoquée.',
           });
-        } else if (err.code === 'api_key_expired' || err.statusCode === 401) {
+        } else if (isPermissionDenied) {
           diagnostics.push({
             resource: resourceName,
             category,
             requiredPermission: required,
             status: 'denied',
-            message: 'Clé API invalide, révoquée ou expirée.',
-            details: err.message,
+            message: isPolicyBlock
+              ? 'Bloquée par la politique d’accès (IP / ASN / pays / proxy).'
+              : 'Permission manquante sur la clé restreinte.',
           });
         } else {
-          // If resource list returned empty or warning but didn't throw 403
           diagnostics.push({
             resource: resourceName,
             category,
             requiredPermission: required,
-            status: 'granted',
-            message: `Accessible (Réponse : ${err.message || 'OK'})`,
+            status: 'unknown',
+            message: 'Vérification indisponible (erreur réseau ou réponse Stripe inattendue).',
           });
-          grantedCount++;
         }
       }
     }
 
-    // 1. Customers check
-    await evaluateResource('Customers (Clients)', 'core', 'Read', () =>
+    // Contrôles alignés strictement sur les appels réels de server.ts (moindre privilège)
+    await evaluateResource('Customers (Clients)', 'core', 'Write', () =>
       testStripeInstance.customers.list({ limit: 1 })
     );
-
-    // 2. Checkout Sessions check
-    await evaluateResource('Checkout Sessions', 'checkout', 'Read', () =>
+    await evaluateResource('Checkout Sessions', 'checkout', 'Write', () =>
       testStripeInstance.checkout.sessions.list({ limit: 1 })
     );
-
-    // 3. Invoices check
-    await evaluateResource('Invoices (Factures)', 'billing', 'Read', () =>
-      testStripeInstance.invoices.list({ limit: 1 })
-    );
-
-    // 4. Subscriptions check
     await evaluateResource('Subscriptions (Abonnements)', 'billing', 'Read', () =>
       testStripeInstance.subscriptions.list({ limit: 1 })
     );
-
-    // 5. Customer Portal check (verify configuration)
     await evaluateResource('Customer Portal (Portail Facturation)', 'portal', 'Write', () =>
       testStripeInstance.billingPortal.configurations.list({ limit: 1 })
     );
 
-    // 6. Webhooks check
-    await evaluateResource('Webhook Endpoints', 'webhooks', 'Read', () =>
-      testStripeInstance.webhookEndpoints.list({ limit: 1 })
-    );
-
-    // Score calculation
     const permissionRatio = totalChecks > 0 ? grantedCount / totalChecks : 0;
-    // Extra bonus for using Restricted Key (rk_...) vs unrestricted root key
     const typeBonus = isRestricted ? 20 : 0;
-    const complianceScore = Math.min(100, Math.round((permissionRatio * 80) + typeBonus));
+    const complianceScore = keyExpiredOrInvalid
+      ? 0
+      : Math.min(100, Math.round((permissionRatio * 80) + typeBonus));
 
     const recommendations: string[] = [];
-    if (!isRestricted) {
+    if (keyExpiredOrInvalid) {
+      recommendations.push('Votre clé API est invalide, révoquée ou expirée. Créez-en une nouvelle ou effectuez une rotation dans le Dashboard Stripe.');
+    }
+    if (accessPolicyBlocked) {
+      recommendations.push('Votre politique d’accès bloque les requêtes depuis ce serveur. Vérifiez l’IP/ASN/pays autorisés dans Dashboard Stripe > Politiques d’accès.');
+    }
+    if (keyInfo.kind === 'standard') {
+      recommendations.push('Remplacez votre clé standard (sk_) par une clé restreinte (rk_) pour appliquer le principe du moindre privilège.');
+    } else if (keyInfo.kind === 'org') {
+      recommendations.push('Vous utilisez une clé d’organisation (sk_org_). Pour StartBill, préférez une clé restreinte de niveau compte (rk_).');
+    }
+    if (modeMismatch) {
+      recommendations.push('Incohérence détectée : la clé secrète et la clé publiable ne sont pas dans le même mode (test vs live).');
+    }
+    if (!stripeWebhookSecret) {
+      recommendations.push('Ajoutez STRIPE_WEBHOOK_SECRET (whsec_...) dans Settings → Secrets pour vérifier la signature des webhooks.');
+    }
+    const deniedResources = diagnostics.filter((d) => d.status === 'denied');
+    if (deniedResources.length > 0 && !keyExpiredOrInvalid && !accessPolicyBlocked) {
       recommendations.push(
-        'RECOMMANDATION MAJEURE : Vous utilisez une clé secrète standard (sk_...). Remplacez-la par une Restricted Key (rk_...) pour appliquer les Access Policies (https://docs.stripe.com/keys#access-policies).'
+        `Autorisations à vérifier : ${deniedResources.map((d) => `${d.resource} (${d.requiredPermission})`).join(', ')}.`
       );
     }
-    const deniedResources = diagnostics.filter(d => d.status === 'denied');
-    if (deniedResources.length > 0) {
-      recommendations.push(
-        `Permissions manquantes dans votre politique d'accès : ${deniedResources.map(d => d.resource).join(', ')}. Rendez-vous sur votre dashboard Stripe pour les autoriser.`
-      );
+    recommendations.push('Laissez Invoices, Webhook Endpoints et toutes les autorisations à risque élevé (Payouts, Transfers, Issuing, Connect, IAM, Identity) sur « Aucune ».');
+    if (isLive && isRestricted && !accessPolicyBlocked && !keyExpiredOrInvalid) {
+      recommendations.push('En mode production, associez une politique d’accès (IP fixe ou ASN/pays + blocage VPN/proxy/Tor) et planifiez la rotation avec période de grâce (7 jours max).');
     }
-    if (isRestricted && deniedResources.length === 0) {
-      recommendations.push(
-        'Excellente configuration ! Votre clé restreinte respecte le principe du moindre privilège (Least-Privilege) selon la documentation Stripe.'
-      );
-    }
+
+    const fullyCompliant = isRestricted && !keyExpiredOrInvalid && !accessPolicyBlocked && !modeMismatch && deniedResources.length === 0;
 
     res.json({
       success: true,
       isConfigured: true,
-      keyType: isRestricted ? 'restricted' : 'standard',
+      keyType: keyInfo.kind,
+      mode: keyInfo.mode,
       isLive,
+      modeMismatch,
+      accessPolicyBlocked,
       complianceScore,
-      accessPolicyCompliant: isRestricted && deniedResources.length === 0,
-      message: isRestricted
-        ? (deniedResources.length === 0 ? 'Clé restreinte 100% conforme aux politiques d’accès Stripe.' : 'Clé restreinte active mais certaines permissions sont manquantes.')
-        : 'Clé standard détectée. Recommandation : migrer vers une Clé Restreinte (rk_...).',
+      accessPolicyCompliant: fullyCompliant,
+      message: keyExpiredOrInvalid
+        ? 'Clé Stripe invalide ou expirée.'
+        : accessPolicyBlocked
+          ? 'Accès bloqué par la politique d’accès Stripe.'
+          : fullyCompliant
+            ? 'Clé restreinte conforme au principe du moindre privilège StartBill.'
+            : isRestricted
+              ? 'Clé restreinte active : ajustez les autorisations ou paramètres signalés ci-dessous.'
+              : 'Clé non restreinte détectée : migrez vers une clé restreinte (rk_) pour une sécurité optimale.',
       diagnostics,
       recommendations,
+      requiredPermissions: STRIPE_REQUIRED_PERMISSIONS_DOC,
       testedAt: new Date().toISOString(),
       documentationUrl: 'https://docs.stripe.com/keys#access-policies',
     });
   } catch (err: any) {
-    console.error('[Stripe Policy Audit] Error:', err);
+    console.error('[Stripe Policy Audit] Error:', err?.type || err?.code || 'unknown');
     res.status(500).json({
       success: false,
-      error: err.message,
+      error: 'Erreur interne lors de la vérification Stripe.',
       documentationUrl: 'https://docs.stripe.com/keys#access-policies',
     });
   }
 });
 
 // -------------------------------------------------------------
-// 2.2 UPDATE STRIPE ADMIN KEYS
+// 2.2 UPDATE STRIPE ADMIN KEYS (Protégé Auth + RBAC + Validation stricte)
+// Les clés sont conservées uniquement en mémoire serveur pour test immédiat.
+// Pour une persistance durable : Google AI Studio → Settings → Secrets.
 // -------------------------------------------------------------
-app.post('/api/stripe/admin/update-keys', async (req: Request, res: Response): Promise<void> => {
+app.post('/api/stripe/admin/update-keys', adminRateLimiter, requireFirebaseAuth, adminRbacMiddleware, async (req: Request, res: Response): Promise<void> => {
   try {
     const { restrictedKey, publishableKey, webhookSecret } = req.body || {};
 
+    let nextApiKey = stripeApiKey;
+    let nextPublishableKey = stripePublishableKey;
+    let nextWebhookSecret = stripeWebhookSecret;
+
     if (restrictedKey !== undefined) {
       if (typeof restrictedKey !== 'string' || restrictedKey.length > 256) {
-        res.status(400).json({ success: false, message: 'Format de clé restreinte invalide.' });
+        res.status(400).json({ success: false, message: 'Format de clé secrète invalide.' });
         return;
       }
       const cleaned = restrictedKey.trim();
-      if (cleaned && !/^(rk|sk)_(live|test)_[A-Za-z0-9_]+$/.test(cleaned)) {
-        res.status(400).json({ success: false, message: 'Clé Stripe invalide (doit commencer par rk_ ou sk_).' });
-        return;
+      if (cleaned) {
+        if (STRIPE_PUBLISHABLE_KEY_REGEX.test(cleaned) || STRIPE_WEBHOOK_SECRET_REGEX.test(cleaned)) {
+          res.status(400).json({
+            success: false,
+            message: 'Le champ clé serveur accepte uniquement rk_..., sk_... ou sk_org_... (jamais pk_ ni whsec_).',
+          });
+          return;
+        }
+        if (!STRIPE_SECRET_KEY_REGEX.test(cleaned)) {
+          res.status(400).json({
+            success: false,
+            message: 'Clé Stripe invalide (format attendu : rk_test_..., rk_live_..., sk_test_..., sk_live_... ou sk_org_...).',
+          });
+          return;
+        }
+        nextApiKey = cleaned;
       }
-      stripeApiKey = cleaned;
-      initStripeClient(stripeApiKey);
     }
+
     if (publishableKey !== undefined) {
       if (typeof publishableKey !== 'string' || publishableKey.length > 256) {
-        res.status(400).json({ success: false, message: 'Format de clé publique invalide.' });
+        res.status(400).json({ success: false, message: 'Format de clé publiable invalide.' });
         return;
       }
       const cleanedPub = publishableKey.trim();
-      if (cleanedPub && !/^pk_(live|test)_[A-Za-z0-9_]+$/.test(cleanedPub)) {
-        res.status(400).json({ success: false, message: 'Clé publique Stripe invalide (doit commencer par pk_).' });
-        return;
+      if (cleanedPub) {
+        if (STRIPE_SECRET_KEY_REGEX.test(cleanedPub) || STRIPE_WEBHOOK_SECRET_REGEX.test(cleanedPub)) {
+          res.status(400).json({
+            success: false,
+            message: 'Ne placez jamais une clé secrète (rk_/sk_) ou un secret webhook (whsec_) dans le champ clé publiable.',
+          });
+          return;
+        }
+        if (!STRIPE_PUBLISHABLE_KEY_REGEX.test(cleanedPub)) {
+          res.status(400).json({
+            success: false,
+            message: 'Clé publiable Stripe invalide (doit commencer par pk_test_ ou pk_live_).',
+          });
+          return;
+        }
+        nextPublishableKey = cleanedPub;
       }
-      stripePublishableKey = cleanedPub;
     }
+
     if (webhookSecret !== undefined) {
       if (typeof webhookSecret !== 'string' || webhookSecret.length > 256) {
         res.status(400).json({ success: false, message: 'Format de secret webhook invalide.' });
         return;
       }
       const cleanedWh = webhookSecret.trim();
-      if (cleanedWh && !/^whsec_[A-Za-z0-9_]+$/.test(cleanedWh)) {
-        res.status(400).json({ success: false, message: 'Secret webhook invalide (doit commencer par whsec_).' });
-        return;
+      if (cleanedWh) {
+        if (!STRIPE_WEBHOOK_SECRET_REGEX.test(cleanedWh)) {
+          res.status(400).json({
+            success: false,
+            message: 'Secret webhook invalide (doit commencer par whsec_).',
+          });
+          return;
+        }
+        nextWebhookSecret = cleanedWh;
       }
-      stripeWebhookSecret = cleanedWh;
     }
 
-    // Persist to Firestore system_config/stripe if DB connected
+    if (hasStripeModeMismatch(nextApiKey, nextPublishableKey)) {
+      res.status(400).json({
+        success: false,
+        message: 'Incohérence de mode : utilisez deux clés du même environnement (soit toutes deux test, soit toutes deux live).',
+      });
+      return;
+    }
+
+    stripeApiKey = nextApiKey;
+    stripePublishableKey = getSafePublishableKey(nextPublishableKey);
+    stripeWebhookSecret = nextWebhookSecret;
+    initStripeClient(stripeApiKey);
+
+    const keyInfo = classifyStripeSecretKey(stripeApiKey);
+
+    // Enregistre uniquement l'état de conformité (jamais de clé secrète) dans Firestore
     if (db) {
       try {
         await setDoc(doc(db, 'system_config', 'stripe'), {
-          hasRestrictedKey: Boolean(stripeApiKey),
-          keyType: stripeApiKey.startsWith('rk_') ? 'restricted' : (stripeApiKey ? 'standard' : 'none'),
+          hasRestrictedKey: keyInfo.valid,
+          keyType: keyInfo.valid ? keyInfo.kind : 'none',
+          mode: keyInfo.valid ? keyInfo.mode : 'none',
           publishableKey: stripePublishableKey,
           hasWebhookSecret: Boolean(stripeWebhookSecret),
           updatedAt: new Date().toISOString(),
         }, { merge: true });
-        console.log('[Stripe Server] Saved Stripe configuration status to Firestore.');
       } catch (dbErr: any) {
-        console.warn('[Stripe Server] Firestore config save notice:', dbErr.message);
+        console.warn('[Stripe Server] Firestore config status notice:', dbErr?.code || dbErr?.message);
       }
     }
 
-    const isRestricted = stripeApiKey.startsWith('rk_');
+    const isRestricted = keyInfo.kind === 'restricted';
     res.json({
       success: true,
-      message: 'Clés Stripe mises à jour avec succès.',
+      message: 'Configuration Stripe appliquée en mémoire pour vérification. Pour la conserver après redémarrage, enregistrez les clés dans Settings → Secrets.',
       config: {
         publishableKey: stripePublishableKey,
-        isConfigured: Boolean(stripeApiKey),
-        keyType: isRestricted ? 'restricted' : (stripeApiKey ? 'standard' : 'none'),
-        keyPrefix: maskKey(stripeApiKey),
-        isLive: stripeApiKey.includes('_live_'),
+        isConfigured: keyInfo.valid && Boolean(stripe),
+        keyType: keyInfo.valid ? keyInfo.kind : 'none',
+        mode: keyInfo.valid ? keyInfo.mode : 'none',
+        keyPrefix: keyInfo.valid ? maskKeyPrefixOnly(stripeApiKey) : '',
+        isLive: keyInfo.mode === 'live',
         hasWebhookSecret: Boolean(stripeWebhookSecret),
-        accessPolicyCompliant: isRestricted,
+        modeMismatch: false,
+        accessPolicyCompliant: keyInfo.valid && isRestricted,
         documentation: 'https://docs.stripe.com/keys#access-policies',
       },
     });
   } catch (err: any) {
-    console.error('[Stripe Admin Update] Error:', err);
-    res.status(500).json({ success: false, message: err.message });
+    console.error('[Stripe Admin Update] Error:', err?.type || err?.code || 'unknown');
+    res.status(500).json({ success: false, message: 'Impossible de mettre à jour la configuration Stripe.' });
   }
 });
 
@@ -1415,13 +1670,13 @@ app.post('/api/stripe/create-checkout-session', stripeRateLimiter, requireFireba
       usingConfiguredPriceId: Boolean(configuredPriceId),
     });
   } catch (err: any) {
-    console.error('[Stripe Checkout] Error:', err);
-    res.status(500).json({
-      error: err.message || 'Erreur lors de la création de la session Stripe Checkout.',
-      code: err.code,
-      type: err.type,
-      accessPolicyHint: 'Vérifiez que votre clé Stripe possède les permissions Checkout Sessions: Write et Customers: Write.',
-    });
+    console.error('[Stripe Checkout] Error:', err?.type || err?.code || 'unknown');
+    const mapped = mapStripeErrorToResponse(
+      err,
+      'Erreur lors de la création de la session Stripe Checkout.',
+      'Vérifiez que votre clé restreinte possède Checkout Sessions : Écriture et Customers : Écriture.'
+    );
+    res.status(mapped.status).json(mapped.body);
   }
 });
 
@@ -1512,8 +1767,13 @@ app.post('/api/stripe/create-portal-session', stripeRateLimiter, requireFirebase
 
     res.json({ url: portalSession.url });
   } catch (err: any) {
-    console.error('[Stripe Portal] Error:', err);
-    res.status(500).json({ error: err.message || 'Impossible d’ouvrir le portail de gestion Stripe.' });
+    console.error('[Stripe Portal] Error:', err?.type || err?.code || 'unknown');
+    const mapped = mapStripeErrorToResponse(
+      err,
+      'Impossible d’ouvrir le portail de gestion Stripe.',
+      'Vérifiez que votre clé restreinte possède Customer Portal : Écriture et Customers : Lecture.'
+    );
+    res.status(mapped.status).json(mapped.body);
   }
 });
 
@@ -1693,8 +1953,13 @@ app.post('/api/stripe/create-invoice-payment', stripeRateLimiter, requireFirebas
 
     res.json({ url: session.url, sessionId: session.id });
   } catch (err: any) {
-    console.error('[Stripe Invoice Payment] Error:', err);
-    res.status(500).json({ error: err.message });
+    console.error('[Stripe Invoice Payment] Error:', err?.type || err?.code || 'unknown');
+    const mapped = mapStripeErrorToResponse(
+      err,
+      'Impossible de générer le lien de paiement Stripe.',
+      'Vérifiez que votre clé restreinte possède Checkout Sessions : Écriture.'
+    );
+    res.status(mapped.status).json(mapped.body);
   }
 });
 

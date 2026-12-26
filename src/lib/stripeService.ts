@@ -9,10 +9,12 @@ import { isSafeStripeRedirectUrl } from './inputSecurity';
 export interface StripeConfigResponse {
   publishableKey: string;
   isConfigured: boolean;
-  keyType: 'restricted' | 'standard' | 'none';
+  keyType: 'restricted' | 'standard' | 'org' | 'none';
+  mode?: 'live' | 'test' | 'none';
   keyPrefix?: string;
   isLive: boolean;
   hasWebhookSecret: boolean;
+  modeMismatch?: boolean;
   accessPolicyCompliant: boolean;
   documentation: string;
 }
@@ -29,13 +31,21 @@ export interface StripePermissionDiagnostic {
 export interface StripePolicyVerificationResult {
   success: boolean;
   isConfigured: boolean;
-  keyType: 'restricted' | 'standard' | 'none';
+  keyType: 'restricted' | 'standard' | 'org' | 'none';
+  mode?: 'live' | 'test' | 'none';
   isLive: boolean;
+  modeMismatch?: boolean;
+  accessPolicyBlocked?: boolean;
   complianceScore: number; // 0 to 100
   accessPolicyCompliant: boolean;
   message: string;
   diagnostics: StripePermissionDiagnostic[];
   recommendations: string[];
+  requiredPermissions?: Array<{
+    resource: string;
+    permission: 'Write' | 'Read' | 'None';
+    note: string;
+  }>;
   testedAt: string;
   documentationUrl: string;
 }
@@ -56,53 +66,46 @@ export interface CheckoutSessionParams {
 
 export const STRIPE_ACCESS_POLICY_SPEC = [
   {
-    resource: 'Checkout Sessions',
-    apiEndpoint: '/v1/checkout/sessions',
-    recommended: 'Écriture (Write) & Lecture (Read)',
-    description: 'Nécessaire pour créer les sessions de paiement d’abonnements SaaS et règlements de factures.',
-    riskIfOmitted: 'Échec de redirection vers la page de paiement sécurisée Stripe.'
-  },
-  {
     resource: 'Customers (Clients)',
     apiEndpoint: '/v1/customers',
-    recommended: 'Écriture (Write) & Lecture (Read)',
-    description: 'Permet d’associer les utilisateurs StartBill à leur fiche client Stripe et de conserver l’historique bancaire.',
-    riskIfOmitted: 'Incapacité d’associer les cartes enregistrées et les abonnements récurrents.'
+    recommended: 'Écriture (Write) — inclut Lecture',
+    description: 'Créer, lire et mettre à jour la fiche client Stripe associée au compte StartBill.',
+    riskIfOmitted: 'Impossible d’associer les clients et abonnements récurrents.'
+  },
+  {
+    resource: 'Checkout Sessions',
+    apiEndpoint: '/v1/checkout/sessions',
+    recommended: 'Écriture (Write) — inclut Lecture',
+    description: 'Créer et vérifier côté serveur les sessions de paiement d’abonnements et factures.',
+    riskIfOmitted: 'Échec de redirection ou de validation des paiements Stripe.'
   },
   {
     resource: 'Subscriptions (Abonnements)',
     apiEndpoint: '/v1/subscriptions',
-    recommended: 'Lecture (Read) & Écriture (Write)',
-    description: 'Gestion du cycle de vie des forfaits (Start & Pro) et synchronisation des renouvellements.',
-    riskIfOmitted: 'Blocage lors de la modification ou résiliation d’un forfait.'
+    recommended: 'Lecture (Read)',
+    description: 'Lire et synchroniser le statut des forfaits (Start & Pro) depuis l’API Stripe.',
+    riskIfOmitted: 'Synchronisation incomplète des renouvellements et annulations.'
   },
   {
     resource: 'Customer Portal (Portail Client)',
     apiEndpoint: '/v1/billing_portal/sessions',
     recommended: 'Écriture (Write)',
-    description: 'Autorise les clients à gérer en libre-service leurs moyens de paiement et factures sur Stripe.',
-    riskIfOmitted: 'Impossible d’ouvrir le portail de facturation en un clic.'
+    description: 'Permettre aux abonnés de gérer leurs cartes et factures en libre-service.',
+    riskIfOmitted: 'Impossible d’ouvrir le portail client Stripe.'
   },
   {
-    resource: 'Invoices (Factures Stripe)',
-    apiEndpoint: '/v1/invoices',
-    recommended: 'Lecture (Read) & Écriture (Write)',
-    description: 'Génération de reçus officiels et suivi des règlements pour la comptabilité.',
-    riskIfOmitted: 'Synchronisation fiscale et suivi des paiements incomplets.'
+    resource: 'Invoices & Webhook Endpoints',
+    apiEndpoint: '/v1/invoices, /v1/webhook_endpoints',
+    recommended: 'Aucun (None)',
+    description: 'Non appelés par le serveur. Les événements webhook sont vérifiés localement avec STRIPE_WEBHOOK_SECRET (whsec_...).',
+    riskIfOmitted: 'Principe du moindre privilège respecté sans impact fonctionnel.'
   },
   {
-    resource: 'Webhook Endpoints',
-    apiEndpoint: '/v1/webhook_endpoints',
-    recommended: 'Lecture (Read)',
-    description: 'Vérification de l’intégrité des points de terminaison pour la réception instantanée des règlements.',
-    riskIfOmitted: 'Aucune détection automatique des pannes de synchronisation webhook.'
-  },
-  {
-    resource: 'Virements & Soldes (Payouts/Bank Accounts)',
-    apiEndpoint: '/v1/transfers, /v1/payouts',
-    recommended: 'Aucun (None - Bloqué)',
-    description: 'Principe du moindre privilège : Aucune clé SaaS n’a le droit d’effectuer des virements ou vider le compte.',
-    riskIfOmitted: 'Respect fondamental des normes de cybersécurité et de la documentation Stripe.'
+    resource: 'Autorisations à risque élevé',
+    apiEndpoint: 'Payouts, Transfers, Issuing, Connect, IAM, Identity',
+    recommended: 'Aucun (None — Bloqué)',
+    description: 'Aucune clé StartBill ne doit pouvoir déplacer des fonds, émettre des cartes, gérer l’IAM ou lire des données KYC.',
+    riskIfOmitted: 'Protection essentielle contre tout mouvement de fonds non autorisé.'
   }
 ];
 
@@ -118,8 +121,10 @@ export async function getStripeConfig(): Promise<StripeConfigResponse> {
       publishableKey: '',
       isConfigured: false,
       keyType: 'none',
+      mode: 'none',
       isLive: false,
       hasWebhookSecret: false,
+      modeMismatch: false,
       accessPolicyCompliant: false,
       documentation: 'https://docs.stripe.com/keys#access-policies'
     };
@@ -138,12 +143,29 @@ export async function verifyStripeAccessPolicies(candidateKey?: string): Promise
       body: JSON.stringify({ candidateKey }),
     });
     const data = await res.json();
+    if (!res.ok) {
+      return {
+        success: false,
+        isConfigured: false,
+        keyType: 'none',
+        mode: 'none',
+        isLive: false,
+        complianceScore: 0,
+        accessPolicyCompliant: false,
+        message: data?.error || data?.message || `Erreur HTTP ${res.status} lors du test Stripe.`,
+        diagnostics: [],
+        recommendations: [],
+        testedAt: new Date().toISOString(),
+        documentationUrl: 'https://docs.stripe.com/keys#access-policies',
+      };
+    }
     return data;
   } catch (err: any) {
     return {
       success: false,
       isConfigured: false,
       keyType: 'none',
+      mode: 'none',
       isLive: false,
       complianceScore: 0,
       accessPolicyCompliant: false,
@@ -160,7 +182,8 @@ export async function verifyStripeAccessPolicies(candidateKey?: string): Promise
 }
 
 /**
- * Super Admin updates Stripe Keys and reinitializes server Stripe instance
+ * Super Admin updates Stripe Keys in server memory for verification
+ * (persistent storage must be configured in Settings -> Secrets)
  */
 export async function updateStripeAdminKeys(keys: StripeAdminKeyUpdate): Promise<{
   success: boolean;
@@ -174,7 +197,14 @@ export async function updateStripeAdminKeys(keys: StripeAdminKeyUpdate): Promise
       headers,
       body: JSON.stringify(keys),
     });
-    return await res.json();
+    const data = await res.json();
+    if (!res.ok) {
+      return {
+        success: false,
+        message: data?.message || data?.error || `Erreur HTTP ${res.status}.`,
+      };
+    }
+    return data;
   } catch (err: any) {
     return {
       success: false,
