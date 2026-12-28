@@ -954,31 +954,57 @@ app.use('/api', (req: Request, res: Response, next: NextFunction) => {
   globalApiRateLimiter(req as AuthenticatedRegionRequest, res, next);
 });
 
-// CORS configuration to support the official domain startbill.ca (Hostinger) and dev environments
+// CORS configuration to support the official domain startbill.ca (Hostinger Vite static)
+// talking to a dedicated Node.js backend (e.g. https://api.startbill.ca) and dev environments.
+const extraCorsOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((item) => item.trim())
+  .filter(Boolean);
+
+function isAllowedCorsOrigin(rawOrigin: string): boolean {
+  try {
+    const parsed = new URL(rawOrigin);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return false;
+    }
+    const exactAllowed = [
+      'https://startbill.ca',
+      'https://www.startbill.ca',
+      'http://localhost:3000',
+      'http://localhost:5173',
+      ...extraCorsOrigins,
+    ];
+    if (process.env.APP_URL) {
+      try {
+        exactAllowed.push(new URL(process.env.APP_URL).origin);
+      } catch {}
+    }
+    if (exactAllowed.includes(parsed.origin)) {
+      return true;
+    }
+    if (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname.endsWith('.startbill.ca') || parsed.hostname.endsWith('.run.app'))
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 app.use((req: Request, res: Response, next: NextFunction) => {
   const origin = req.headers.origin;
-  const allowedOrigins = [
-    'https://startbill.ca',
-    'https://www.startbill.ca',
-    'http://startbill.ca',
-    'http://www.startbill.ca',
-    'http://localhost:3000',
-    'http://localhost:5173',
-  ];
+  res.setHeader('Vary', 'Origin');
 
-  if (origin) {
-    if (
-      allowedOrigins.includes(origin) ||
-      origin.endsWith('.startbill.ca') ||
-      origin.endsWith('.run.app')
-    ) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-    }
+  if (typeof origin === 'string' && isAllowedCorsOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
 
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');

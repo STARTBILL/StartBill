@@ -15,6 +15,7 @@ import { ScreenId } from '../types';
 import { StartBillLogo } from './common/StartBillLogo';
 import { LEGAL_COMPANY_INFO } from '../data/legalDocuments';
 import { db } from '../firebase/config';
+import { apiUrl } from '../lib/apiBase';
 
 interface ContactPageProps {
   setScreen: (screen: ScreenId) => void;
@@ -84,7 +85,7 @@ export default function ContactPage({
       let shouldFallbackToFirestore = false;
 
       try {
-        const res = await fetch('/api/contact', {
+        const res = await fetch(apiUrl('/api/contact'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

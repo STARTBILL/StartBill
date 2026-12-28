@@ -5,6 +5,7 @@
  */
 import { getAuthHeaders } from './authHeaders';
 import { isSafeStripeRedirectUrl } from './inputSecurity';
+import { apiUrl } from './apiBase';
 
 export interface StripeConfigResponse {
   publishableKey: string;
@@ -111,7 +112,7 @@ export const STRIPE_ACCESS_POLICY_SPEC = [
 
 export async function getStripeConfig(): Promise<StripeConfigResponse> {
   try {
-    const res = await fetch('/api/stripe/config');
+    const res = await fetch(apiUrl('/api/stripe/config'));
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
@@ -137,7 +138,7 @@ export async function getStripeConfig(): Promise<StripeConfigResponse> {
 export async function verifyStripeAccessPolicies(candidateKey?: string): Promise<StripePolicyVerificationResult> {
   try {
     const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-    const res = await fetch('/api/stripe/verify-access-policies', {
+    const res = await fetch(apiUrl('/api/stripe/verify-access-policies'), {
       method: 'POST',
       headers,
       body: JSON.stringify({ candidateKey }),
@@ -192,7 +193,7 @@ export async function updateStripeAdminKeys(keys: StripeAdminKeyUpdate): Promise
 }> {
   try {
     const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-    const res = await fetch('/api/stripe/admin/update-keys', {
+    const res = await fetch(apiUrl('/api/stripe/admin/update-keys'), {
       method: 'POST',
       headers,
       body: JSON.stringify(keys),
@@ -224,7 +225,7 @@ export async function testCreateDemoCheckout(): Promise<{
 }> {
   try {
     const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-    const res = await fetch('/api/stripe/create-checkout-session', {
+    const res = await fetch(apiUrl('/api/stripe/create-checkout-session'), {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -251,7 +252,7 @@ export async function startStripeCheckout(params: CheckoutSessionParams): Promis
 }> {
   try {
     const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-    const res = await fetch('/api/stripe/create-checkout-session', {
+    const res = await fetch(apiUrl('/api/stripe/create-checkout-session'), {
       method: 'POST',
       headers,
       body: JSON.stringify(params),
@@ -304,7 +305,7 @@ export interface StripeSubscriptionStatus {
 export async function fetchSubscriptionStatus(): Promise<StripeSubscriptionStatus | null> {
   try {
     const headers = await getAuthHeaders();
-    const res = await fetch('/api/stripe/subscription-status', {
+    const res = await fetch(apiUrl('/api/stripe/subscription-status'), {
       method: 'GET',
       headers,
     });
@@ -320,7 +321,7 @@ export async function openBillingPortal(customerId?: string): Promise<{ success:
   try {
     const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
     const body = customerId && customerId.trim() ? { customerId: customerId.trim() } : {};
-    const res = await fetch('/api/stripe/create-portal-session', {
+    const res = await fetch(apiUrl('/api/stripe/create-portal-session'), {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
@@ -349,7 +350,7 @@ export async function createInvoiceOnlinePayment(params: {
 }): Promise<{ success: boolean; url?: string; error?: string }> {
   try {
     const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-    const res = await fetch('/api/stripe/create-invoice-payment', {
+    const res = await fetch(apiUrl('/api/stripe/create-invoice-payment'), {
       method: 'POST',
       headers,
       body: JSON.stringify(params),
@@ -386,7 +387,7 @@ export interface VerifiedCheckoutResult {
 export async function verifyStripeCheckoutSession(sessionId: string): Promise<VerifiedCheckoutResult> {
   try {
     const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-    const res = await fetch('/api/stripe/verify-checkout-session', {
+    const res = await fetch(apiUrl('/api/stripe/verify-checkout-session'), {
       method: 'POST',
       headers,
       body: JSON.stringify({ sessionId }),

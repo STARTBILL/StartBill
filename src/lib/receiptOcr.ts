@@ -1,4 +1,5 @@
 import { auth } from './firebase';
+import { apiUrl } from './apiBase';
 
 export type ReceiptCategory =
   | 'meals'
@@ -38,7 +39,7 @@ export async function extractReceiptData(dataUrl: string): Promise<ReceiptOcrRes
 
   let response: Response;
   try {
-    response = await fetch('/api/expenses/extract-receipt', {
+    response = await fetch(apiUrl('/api/expenses/extract-receipt'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
