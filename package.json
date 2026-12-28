@@ -68,6 +68,8 @@
     "@babel/helper-compilation-targets": {
       "semver": "6.3.2"
     },
+    "@fastify/busboy": "3.2.7",
+    "flatted": "3.6.1",
     "protobufjs": "7.6.6"
   }
 }
