@@ -57,8 +57,8 @@ let firestoreInstance;
 
 try {
   firestoreInstance = initializeFirestore(app, {
-    experimentalAutoDetectLongPolling: true,
-    ignoreUndefinedProperties: true
+    experimentalForceLongPolling: true,
+    ignoreUndefinedProperties: true,
   }, firestoreDbId);
 } catch {
   firestoreInstance = getFirestore(app, firestoreDbId);
@@ -68,6 +68,9 @@ export const db = firestoreInstance;
 export const storage = getStorage(app);
 
 export async function testConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
@@ -80,7 +83,7 @@ export async function testConnection(): Promise<boolean> {
 }
 
 if (typeof window !== 'undefined') {
-  testConnection();
+  void testConnection();
 }
 
 export const googleProvider = new GoogleAuthProvider();

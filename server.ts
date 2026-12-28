@@ -2489,11 +2489,16 @@ app.use('/api', (err: any, _req: Request, res: Response, _next: NextFunction) =>
 // 6. FRONTEND SERVING (Vite Middleware in dev / Static in prod)
 // -------------------------------------------------------------
 async function startServer() {
+  let viteInstance: { close: () => Promise<void> } | null = null;
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       configFile: path.resolve(__dirname, 'vite.config.ts'),
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
       appType: 'spa',
       optimizeDeps: {
         esbuildOptions: {
@@ -2501,8 +2506,9 @@ async function startServer() {
         },
       },
     });
+    viteInstance = vite;
     app.use(vite.middlewares);
-    console.log('[Dev Server] Vite middleware attached.');
+    console.log('[Dev Server] Vite middleware attached (HMR disabled, port 24678 unused).');
   } else {
     app.use(express.static(path.resolve(__dirname, 'dist')));
     app.get('*', (_req: Request, res: Response) => {
@@ -2516,6 +2522,29 @@ async function startServer() {
   httpServer.requestTimeout = 45_000;
   httpServer.headersTimeout = 10_000;
   httpServer.keepAliveTimeout = 5_000;
+
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.warn(`[StartBill Applet] Port ${PORT} is already in use; exiting duplicate instance cleanly.`);
+      process.exit(0);
+    }
+    console.error('[StartBill Applet] HTTP server error:', err);
+    process.exit(1);
+  });
+
+  const gracefulShutdown = () => {
+    httpServer.close(() => {
+      if (viteInstance) {
+        viteInstance.close().finally(() => process.exit(0));
+      } else {
+        process.exit(0);
+      }
+    });
+    setTimeout(() => process.exit(0), 5_000).unref();
+  };
+
+  process.once('SIGTERM', gracefulShutdown);
+  process.once('SIGINT', gracefulShutdown);
 }
 
 startServer().catch((err) => {
