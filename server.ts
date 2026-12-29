@@ -347,13 +347,57 @@ function mapStripeSubscriptionStatus(rawStatus?: string | null): SubscriptionSta
 
 function resolvePlanFromSubscription(subscription?: Stripe.Subscription | null): SubscriptionPlanId {
   if (!subscription) return 'free';
+
+  // 1. Metadata officielle posée par StartBill lors du Checkout
   const metaPlan = getPlanConfigById(subscription.metadata?.planId);
   if (metaPlan && (metaPlan.id === 'start' || metaPlan.id === 'pro')) {
     return metaPlan.id;
   }
+
+  // 2. Price ID officiel configuré dans config/plans.js
   const priceId = extractPriceIdFromSubscription(subscription);
   const fromPrice = resolvePlanIdFromPriceId(priceId);
   if (fromPrice) return fromPrice;
+
+  // 3. Fallback intelligent sur le montant, l'intervalle et le libellé du tarif Stripe
+  //    (évite qu'un abonnement PRO créé ou mis à jour depuis le portail Stripe soit dégradé en START)
+  const firstPrice = subscription.items?.data?.[0]?.price;
+  if (firstPrice) {
+    const nickname = String(firstPrice.nickname || '').toLowerCase();
+    const productObj = firstPrice.product && typeof firstPrice.product === 'object' ? firstPrice.product as Stripe.Product : null;
+    const productName = String(productObj?.name || '').toLowerCase();
+    const productMetaPlan = getPlanConfigById((productObj?.metadata as Record<string, string> | undefined)?.planId);
+    if (productMetaPlan && (productMetaPlan.id === 'start' || productMetaPlan.id === 'pro')) {
+      return productMetaPlan.id;
+    }
+    const priceMetaPlan = getPlanConfigById(firstPrice.metadata?.planId);
+    if (priceMetaPlan && (priceMetaPlan.id === 'start' || priceMetaPlan.id === 'pro')) {
+      return priceMetaPlan.id;
+    }
+    const labelText = `${nickname} ${productName}`;
+    if (/\b(pro|entreprise|enterprise|business|founding|complet)\b/.test(labelText)) {
+      return 'pro';
+    }
+    if (/\b(start|starter|essentiel)\b/.test(labelText)) {
+      return 'start';
+    }
+
+    const amount = typeof firstPrice.unit_amount === 'number' ? firstPrice.unit_amount : 0;
+    const interval = firstPrice.recurring?.interval;
+    const currency = String(firstPrice.currency || 'cad').toLowerCase();
+    if (currency === 'cad' || currency === 'usd') {
+      // Tarifs officiels CAD : Start 15$/mois (144$/an), Pro 30$/mois (288$/an)
+      if (interval === 'year' && amount >= 22000) return 'pro';
+      if (interval === 'month' && amount >= 2500) return 'pro';
+    } else if (currency === 'xof') {
+      if (interval === 'year' && amount >= 22000) return 'pro';
+      if (interval === 'month' && amount >= 2500) return 'pro';
+    } else if (currency === 'htg') {
+      if (interval === 'year' && amount >= 220000) return 'pro';
+      if (interval === 'month' && amount >= 25000) return 'pro';
+    }
+  }
+
   return 'start';
 }
 
@@ -523,16 +567,29 @@ async function syncSubscriptionToFirestoreSafe(params: {
 
 async function resolveAuthoritativeSubscription(
   userId: string,
-  verifiedEmail?: string
+  verifiedEmail?: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<AuthoritativeSubscriptionRecord | null> {
-  // 1. Source de vérité immédiate : store serveur alimenté par les webhooks vérifiés
+  const forceRefresh = Boolean(options?.forceRefresh);
   const cached = subscriptionsByUserId.get(userId);
-  if (cached && cached.source === 'webhook') {
+  const cachedAgeMs = cached?.updatedAt ? (Date.now() - new Date(cached.updatedAt).getTime()) : Number.POSITIVE_INFINITY;
+  const isCacheFresh = Number.isFinite(cachedAgeMs) && cachedAgeMs < 5 * 60_000;
+
+  // 1. Source de vérité immédiate : cache webhook frais si aucun rafraîchissement forcé et plan payant déjà connu
+  if (
+    !forceRefresh &&
+    cached &&
+    cached.source === 'webhook' &&
+    isCacheFresh &&
+    (cached.plan !== 'free' || cached.status === 'canceled') &&
+    cached.lastVerifiedStripeSessionId
+  ) {
     return cached;
   }
 
   // 2. Lecture directe dans Firestore si accessible
   let dbCustomerId = cached?.stripeCustomerId || userToCustomerMap.get(userId);
+  let dbSessionId = cached?.lastVerifiedStripeSessionId;
   if (db) {
     try {
       const subSnap = await getDoc(doc(db, 'subscriptions', `sub_${userId}`));
@@ -541,7 +598,16 @@ async function resolveAuthoritativeSubscription(
         if (typeof d.stripeCustomerId === 'string') {
           dbCustomerId = d.stripeCustomerId;
         }
-        if (d.status && d.plan && d.stripeSubscriptionId) {
+        if (typeof d.lastVerifiedStripeSessionId === 'string' && !dbSessionId) {
+          dbSessionId = d.lastVerifiedStripeSessionId;
+        }
+        if (
+          !forceRefresh &&
+          d.status &&
+          d.plan &&
+          d.plan !== 'free' &&
+          d.stripeSubscriptionId
+        ) {
           const fromDb: AuthoritativeSubscriptionRecord = {
             userId,
             userEmail: typeof d.userEmail === 'string' ? d.userEmail : verifiedEmail,
@@ -553,7 +619,7 @@ async function resolveAuthoritativeSubscription(
             planInterval: d.planInterval === 'yearly' ? 'yearly' : (d.planInterval === 'monthly' ? 'monthly' : undefined),
             currentPeriodEnd: typeof d.currentPeriodEnd === 'string' ? d.currentPeriodEnd : null,
             cancelAtPeriodEnd: typeof d.cancelAtPeriodEnd === 'boolean' ? d.cancelAtPeriodEnd : undefined,
-            lastVerifiedStripeSessionId: typeof d.lastVerifiedStripeSessionId === 'string' ? d.lastVerifiedStripeSessionId : undefined,
+            lastVerifiedStripeSessionId: typeof d.lastVerifiedStripeSessionId === 'string' ? d.lastVerifiedStripeSessionId : dbSessionId,
             source: 'firestore',
             updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : new Date().toISOString(),
           };
@@ -564,14 +630,16 @@ async function resolveAuthoritativeSubscription(
     } catch {}
   }
 
-  // 3. Fallback autoritaire auprès de l'API Stripe (si clé configurée)
+  // 3. Fallback autoritaire auprès de l'API Stripe (récupère le vrai abonnement actif + session Checkout si disponible)
   if (stripe) {
     try {
       let customerId = dbCustomerId;
       if (!customerId && verifiedEmail) {
-        const matches = await stripe.customers.list({ email: verifiedEmail, limit: 5 });
+        const matches = await stripe.customers.list({ email: verifiedEmail, limit: 10 });
         const matched = matches.data.find(
-          (c) => !(c as unknown as Stripe.DeletedCustomer).deleted && (c.metadata?.userId === userId || !c.metadata?.userId)
+          (c) =>
+            !(c as unknown as Stripe.DeletedCustomer).deleted &&
+            (c.metadata?.userId === userId || !c.metadata?.userId)
         );
         if (matched) customerId = matched.id;
       }
@@ -595,6 +663,31 @@ async function resolveAuthoritativeSubscription(
           const resolvedPlan = hasActiveSubscriptionStatus(mappedStatus) || mappedStatus === 'past_due'
             ? resolvePlanFromSubscription(bestSub)
             : 'free';
+
+          // Récupère le dernier Checkout Session ID payé pour permettre au client de persister en Firestore
+          // en satisfaisant la règle hasValidStripeSessionProof() dans firestore.rules.
+          let recoveredSessionId = dbSessionId;
+          if (!recoveredSessionId && resolvedPlan !== 'free') {
+            try {
+              const sessions = await stripe.checkout.sessions.list({
+                customer: customerId,
+                limit: 5,
+              });
+              const paidSession = sessions.data.find(
+                (s) =>
+                  s.mode === 'subscription' &&
+                  s.status === 'complete' &&
+                  (s.payment_status === 'paid' || s.payment_status === 'no_payment_required') &&
+                  (!s.subscription || (typeof s.subscription === 'string' ? s.subscription : s.subscription.id) === bestSub.id)
+              );
+              if (paidSession?.id && /^cs_(test|live)_[A-Za-z0-9_]{8,200}$/.test(paidSession.id)) {
+                recoveredSessionId = paidSession.id;
+              }
+            } catch {
+              // Non-bloquant si la clé restreinte ne permet pas checkout.sessions.list
+            }
+          }
+
           const record: AuthoritativeSubscriptionRecord = {
             userId,
             userEmail: verifiedEmail,
@@ -606,6 +699,7 @@ async function resolveAuthoritativeSubscription(
             planInterval: extractIntervalFromSubscription(bestSub),
             currentPeriodEnd: extractCurrentPeriodEndIso(bestSub),
             cancelAtPeriodEnd: Boolean(bestSub.cancel_at_period_end),
+            lastVerifiedStripeSessionId: recoveredSessionId,
             source: 'stripe_api',
             updatedAt: new Date().toISOString(),
           };
@@ -1826,7 +1920,8 @@ app.get('/api/stripe/subscription-status', stripeRateLimiter, requireFirebaseAut
   try {
     const uid = req.authUser!.uid;
     const email = (req.authUser!.email || '').toLowerCase();
-    const record = await resolveAuthoritativeSubscription(uid, email || undefined);
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+    const record = await resolveAuthoritativeSubscription(uid, email || undefined, { forceRefresh });
     const status: SubscriptionStatus = record?.status || 'inactive';
     const isActive = hasActiveSubscriptionStatus(status);
     res.json({
@@ -1840,6 +1935,7 @@ app.get('/api/stripe/subscription-status', stripeRateLimiter, requireFirebaseAut
       planInterval: record?.planInterval || null,
       currentPeriodEnd: record?.currentPeriodEnd || null,
       cancelAtPeriodEnd: Boolean(record?.cancelAtPeriodEnd),
+      lastVerifiedStripeSessionId: record?.lastVerifiedStripeSessionId || null,
       source: record?.source || 'none',
       updatedAt: record?.updatedAt || null,
     });
@@ -2498,6 +2594,7 @@ async function startServer() {
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
       },
       appType: 'spa',
       optimizeDeps: {

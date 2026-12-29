@@ -297,15 +297,19 @@ export interface StripeSubscriptionStatus {
   planInterval: 'monthly' | 'yearly' | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
+  lastVerifiedStripeSessionId?: string | null;
   source: 'webhook' | 'stripe_api' | 'firestore' | 'none';
   updatedAt: string | null;
   error?: string;
 }
 
-export async function fetchSubscriptionStatus(): Promise<StripeSubscriptionStatus | null> {
+export async function fetchSubscriptionStatus(forceRefresh = false): Promise<StripeSubscriptionStatus | null> {
   try {
     const headers = await getAuthHeaders();
-    const res = await fetch(apiUrl('/api/stripe/subscription-status'), {
+    const path = forceRefresh
+      ? '/api/stripe/subscription-status?refresh=true'
+      : '/api/stripe/subscription-status';
+    const res = await fetch(apiUrl(path), {
       method: 'GET',
       headers,
     });

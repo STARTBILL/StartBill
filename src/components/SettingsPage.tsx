@@ -51,7 +51,7 @@ import { FEATURE_FLAGS } from '../config/featureFlags';
 import { auth, saveUserCompaniesToFirestore } from '../lib/firebase';
 import { isSafeImageSrc } from '../lib/inputSecurity';
 import { validateAndPrepareImageAsset } from '../lib/fileSecurity';
-import { checkFeatureAccess, normalizeUserPlan, UserPlan } from '../lib/planAccess';
+import { checkFeatureAccess, normalizeUserPlan, PLAN_LEVELS, UserPlan } from '../lib/planAccess';
 
 export type SupportedRegion = 'canada' | 'afrique' | 'haiti';
 
@@ -271,8 +271,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   companies = []
 }) => {
   const { regionalSettings } = useRegionalContext();
-  const { user: authUser, userPlan, isSuperAdmin, updateUserPlan } = useAuth();
-  const resolvedPlan: UserPlan = normalizeUserPlan(effectivePlan || userPlan || (isPro ? 'pro' : 'free'));
+  const { user: authUser, userPlan, isSuperAdmin, updateUserPlan, refreshSubscriptionStatus } = useAuth();
+  const normalizedAuthPlan = normalizeUserPlan(userPlan);
+  const normalizedPropPlan = effectivePlan ? normalizeUserPlan(effectivePlan) : null;
+  const resolvedPlan: UserPlan = authUser
+    ? (normalizedPropPlan && !isSuperAdmin && (PLAN_LEVELS[normalizedPropPlan] > PLAN_LEVELS[normalizedAuthPlan])
+        ? normalizedPropPlan
+        : normalizedAuthPlan)
+    : (normalizedPropPlan || (isPro ? 'pro' : 'free'));
   const activePlan: 'free' | 'start' | 'pro' =
     resolvedPlan === 'pro' || resolvedPlan === 'enterprise'
       ? 'pro'
@@ -281,6 +287,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         : 'free';
 
   const [isBillingLoading, setIsBillingLoading] = useState(false);
+  const [isSyncingPlan, setIsSyncingPlan] = useState(false);
 
   useEffect(() => {
     getStripeConfig().then(setStripeConfig).catch(() => {});
@@ -2305,6 +2312,30 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={isSyncingPlan}
+                  onClick={async () => {
+                    setIsSyncingPlan(true);
+                    try {
+                      const status = await refreshSubscriptionStatus(true);
+                      if (status?.isActive && (status.plan === 'start' || status.plan === 'pro')) {
+                        setIsPro(status.plan === 'pro');
+                        triggerToast(`Abonnement ${status.plan.toUpperCase()} synchronisé — vos fonctionnalités sont débloquées !`);
+                      } else if (status) {
+                        triggerToast('Vérification Stripe terminée : aucun abonnement actif supplémentaire trouvé.');
+                      } else {
+                        triggerToast('Impossible de vérifier votre abonnement auprès de Stripe.');
+                      }
+                    } finally {
+                      setIsSyncingPlan(false);
+                    }
+                  }}
+                  className="bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-700 text-xs font-bold px-3 py-2 rounded-xl transition cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingPlan ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingPlan ? 'Vérification…' : 'Synchroniser'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setScreen('pricing')}

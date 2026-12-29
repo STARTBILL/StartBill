@@ -12,7 +12,8 @@ import {
   CreditCard,
   CheckCircle2,
   Info,
-  Loader2
+  Loader2,
+  RefreshCw
 } from 'lucide-react';
 import { useRegional } from '../context/RegionalContext';
 import { useAuth } from '../context/AuthContext';
@@ -52,7 +53,7 @@ export const PricingPage: React.FC<PricingPageProps> = ({
     formatPrice 
   } = useRegional();
 
-  const { userPlan, updateUserPlan, user, isSuperAdmin } = useAuth();
+  const { userPlan, updateUserPlan, refreshSubscriptionStatus, user, isSuperAdmin } = useAuth();
   const normalizedAuthPlan = normalizeUserPlan(userPlan);
   const normalizedPropPlan = currentPlan ? normalizeUserPlan(currentPlan) : null;
   const effectiveCurrentPlan: 'free' | 'start' | 'pro' =
@@ -74,6 +75,7 @@ export const PricingPage: React.FC<PricingPageProps> = ({
   const [subscriptionStatus, setSubscriptionStatus] = useState<StripeSubscriptionStatus | null>(null);
   const [processingPlanId, setProcessingPlanId] = useState<'start' | 'pro' | null>(null);
   const [isOpeningPortal, setIsOpeningPortal] = useState<boolean>(false);
+  const [isSyncingPlan, setIsSyncingPlan] = useState<boolean>(false);
   const isProcessingCheckout = processingPlanId !== null;
 
   useEffect(() => {
@@ -90,15 +92,38 @@ export const PricingPage: React.FC<PricingPageProps> = ({
       setSubscriptionStatus(null);
       return;
     }
-    fetchSubscriptionStatus().then(status => {
+    fetchSubscriptionStatus(false).then(status => {
       if (status) {
         setSubscriptionStatus(status);
         if (!isSuperAdmin && status.isActive && (status.plan === 'start' || status.plan === 'pro')) {
           setActivePlan(status.plan);
+          if (onSelectPlan) onSelectPlan(status.plan);
         }
       }
     }).catch(() => {});
   }, [user?.uid, isSuperAdmin]);
+
+  const handleSyncSubscription = async () => {
+    if (isSyncingPlan) return;
+    setIsSyncingPlan(true);
+    try {
+      const status = await refreshSubscriptionStatus(true);
+      if (status) {
+        setSubscriptionStatus(status);
+        if (status.isActive && (status.plan === 'start' || status.plan === 'pro')) {
+          setActivePlan(status.plan);
+          if (onSelectPlan) onSelectPlan(status.plan);
+          triggerToast(`Abonnement ${status.plan.toUpperCase()} synchronisé — vos services sont actifs !`);
+        } else {
+          triggerToast('Statut vérifié auprès de Stripe : aucun abonnement actif détecté pour ce compte.');
+        }
+      } else {
+        triggerToast('Impossible de contacter le serveur Stripe pour le moment.');
+      }
+    } finally {
+      setIsSyncingPlan(false);
+    }
+  };
 
   const handleOpenBillingPortal = async () => {
     setIsOpeningPortal(true);
@@ -413,7 +438,16 @@ export const PricingPage: React.FC<PricingPageProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center flex-wrap gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isSyncingPlan}
+              onClick={handleSyncSubscription}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-700 text-xs font-bold transition cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingPlan ? 'animate-spin' : ''}`} />
+              <span>{isSyncingPlan ? 'Vérification…' : 'Synchroniser'}</span>
+            </button>
             {(subscriptionStatus?.stripeCustomerId || user?.stripeCustomerId || subscriptionStatus?.isActive || subscriptionStatus?.status === 'past_due') && (
               <button
                 type="button"

@@ -50,7 +50,7 @@ import { Menu } from './ui/Menu';
 import PaymentsPage from './PaymentsPage';
 import TerminalImportModal from './TerminalImportModal';
 import { useAuth } from '../context/AuthContext';
-import { checkFeatureAccess, getFreeTrialInfo, normalizeUserPlan } from '../lib/planAccess';
+import { checkFeatureAccess, getFreeTrialInfo, normalizeUserPlan, PLAN_LEVELS } from '../lib/planAccess';
 
 interface InvoicesPageProps {
   invoices: Invoice[];
@@ -106,7 +106,13 @@ export default function InvoicesPage({
   onOpenUpgradeModal
 }: InvoicesPageProps) {
   const { user: authUser, userPlan } = useAuth();
-  const resolvedPlan = normalizeUserPlan(effectivePlan || userPlan);
+  const normalizedAuthPlan = normalizeUserPlan(userPlan);
+  const normalizedPropPlan = effectivePlan ? normalizeUserPlan(effectivePlan) : null;
+  const resolvedPlan = authUser
+    ? (normalizedPropPlan && (PLAN_LEVELS[normalizedPropPlan] > PLAN_LEVELS[normalizedAuthPlan])
+        ? normalizedPropPlan
+        : normalizedAuthPlan)
+    : (normalizedPropPlan || 'free');
   const trialInfo = getFreeTrialInfo(authUser?.createdAt);
   const canUseStripePayment = checkFeatureAccess(resolvedPlan, 'mobile_money');
   const canUseWhatsAppChannel = checkFeatureAccess(resolvedPlan, 'whatsapp');

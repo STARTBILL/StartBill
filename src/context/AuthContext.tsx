@@ -13,9 +13,24 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db, googleProvider } from '../lib/firebase';
-import { UserPlan, UserRole, FeatureKey, checkFeatureAccess, normalizeUserPlan } from '../lib/planAccess';
+import { UserPlan, UserRole, FeatureKey, PLAN_LEVELS, checkFeatureAccess, normalizeUserPlan } from '../lib/planAccess';
 import { isSuperAdminEmail } from '../lib/authSecurity';
 import { isRegionEnabled, resolveActiveRegion } from '../config/featureFlags';
+import { fetchSubscriptionStatus, StripeSubscriptionStatus } from '../lib/stripeService';
+
+const STRIPE_SESSION_ID_REGEX = /^cs_(test|live)_[A-Za-z0-9_]{8,200}$/;
+
+function pickHigherPlan(a: UserPlan, b: UserPlan): UserPlan {
+  return (PLAN_LEVELS[a] ?? 0) >= (PLAN_LEVELS[b] ?? 0) ? a : b;
+}
+
+function broadcastPlanChange(plan: UserPlan) {
+  try {
+    localStorage.setItem('startbill_user_plan', plan);
+    localStorage.setItem('startbill_is_pro', plan === 'pro' || plan === 'enterprise' ? 'true' : 'false');
+    window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan } }));
+  } catch {}
+}
 
 export interface UserProfile {
   uid: string;
@@ -65,6 +80,7 @@ interface AuthContextType {
   sendVerificationEmail: () => Promise<void>;
   refreshEmailVerification: () => Promise<boolean>;
   updateUserPlan: (newPlan: UserPlan, stripeProof?: StripeBillingProof) => Promise<void>;
+  refreshSubscriptionStatus: (forceRefresh?: boolean) => Promise<StripeSubscriptionStatus | null>;
   signOutUser: () => Promise<void>;
   canAccess: (feature: FeatureKey, requiredPlan?: UserPlan) => boolean;
 }
@@ -83,6 +99,7 @@ const AuthContext = createContext<AuthContextType>({
   sendVerificationEmail: async () => {},
   refreshEmailVerification: async () => false,
   updateUserPlan: async () => {},
+  refreshSubscriptionStatus: async () => null,
   signOutUser: async () => {},
   canAccess: () => true,
 });
@@ -93,6 +110,124 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState<boolean>(true);
   const [adminPreviewPlan, setAdminPreviewPlan] = useState<UserPlan | null>(null);
   const adminPreviewPlanRef = useRef<UserPlan | null>(null);
+  const verifiedServerSubRef = useRef<{
+    uid: string;
+    plan: UserPlan;
+    status: StripeSubscriptionStatus['status'];
+    isActive: boolean;
+    stripeCustomerId?: string;
+    stripeSubscriptionId?: string;
+    lastVerifiedStripeSessionId?: string;
+  } | null>(null);
+
+  const persistVerifiedPlanToFirestore = async (
+    uid: string,
+    email: string | null,
+    plan: UserPlan,
+    status: StripeSubscriptionStatus['status'],
+    proof: {
+      stripeCustomerId?: string;
+      stripeSubscriptionId?: string;
+      lastVerifiedStripeSessionId?: string;
+    }
+  ) => {
+    const hasSessionProof = Boolean(
+      proof.lastVerifiedStripeSessionId && STRIPE_SESSION_ID_REGEX.test(proof.lastVerifiedStripeSessionId)
+    );
+    if ((plan === 'start' || plan === 'pro') && !hasSessionProof) {
+      return;
+    }
+    try {
+      const nowIso = new Date().toISOString();
+      await setDoc(doc(db, 'users', uid), {
+        plan,
+        ...(proof.stripeCustomerId ? { stripeCustomerId: proof.stripeCustomerId } : {}),
+        ...(proof.stripeSubscriptionId ? { stripeSubscriptionId: proof.stripeSubscriptionId } : {}),
+        ...(proof.lastVerifiedStripeSessionId ? { lastVerifiedStripeSessionId: proof.lastVerifiedStripeSessionId } : {}),
+        updatedAt: nowIso,
+      }, { merge: true });
+
+      const subId = `sub_${uid}`;
+      await setDoc(doc(db, 'subscriptions', subId), {
+        id: subId,
+        userId: uid,
+        userEmail: email || '',
+        plan,
+        status: status === 'active' || status === 'trialing' || status === 'past_due' || status === 'canceled'
+          ? status
+          : (plan === 'free' ? 'canceled' : 'active'),
+        ...(proof.stripeCustomerId ? { stripeCustomerId: proof.stripeCustomerId } : {}),
+        ...(proof.stripeSubscriptionId ? { stripeSubscriptionId: proof.stripeSubscriptionId } : {}),
+        ...(proof.lastVerifiedStripeSessionId ? { lastVerifiedStripeSessionId: proof.lastVerifiedStripeSessionId } : {}),
+        updatedAt: nowIso,
+      }, { merge: true });
+    } catch (err) {
+      console.warn('Notice syncing verified Stripe plan to Firestore:', err);
+    }
+  };
+
+  const syncServerSubscriptionForUser = async (
+    fbUser: FirebaseUser,
+    forceRefresh = false
+  ): Promise<StripeSubscriptionStatus | null> => {
+    if (!fbUser || fbUser.isAnonymous) return null;
+    const isSuper = isSuperAdminEmail(fbUser.email);
+    const serverStatus = await fetchSubscriptionStatus(forceRefresh);
+    if (!serverStatus || !serverStatus.success) return null;
+
+    const serverPlan = normalizeUserPlan(serverStatus.plan);
+    const isEntitled = Boolean(
+      (serverStatus.isActive || serverStatus.status === 'trialing' || serverStatus.status === 'past_due') &&
+      serverPlan !== 'free'
+    );
+
+    if (isEntitled || (serverStatus.status === 'canceled' && serverStatus.stripeSubscriptionId)) {
+      verifiedServerSubRef.current = {
+        uid: fbUser.uid,
+        plan: isEntitled ? serverPlan : 'free',
+        status: serverStatus.status,
+        isActive: isEntitled,
+        stripeCustomerId: serverStatus.stripeCustomerId || undefined,
+        stripeSubscriptionId: serverStatus.stripeSubscriptionId || undefined,
+        lastVerifiedStripeSessionId: serverStatus.lastVerifiedStripeSessionId || undefined,
+      };
+    }
+
+    if (!isSuper && isEntitled) {
+      broadcastPlanChange(serverPlan);
+      setUser(prev => {
+        if (!prev || prev.uid !== fbUser.uid) return prev;
+        const nextPlan = pickHigherPlan(normalizeUserPlan(prev.plan), serverPlan);
+        return {
+          ...prev,
+          plan: nextPlan,
+          stripeCustomerId: serverStatus.stripeCustomerId || prev.stripeCustomerId,
+          stripeSubscriptionId: serverStatus.stripeSubscriptionId || prev.stripeSubscriptionId,
+          lastVerifiedStripeSessionId: serverStatus.lastVerifiedStripeSessionId || prev.lastVerifiedStripeSessionId,
+        };
+      });
+
+      // Persist back to Firestore so offline/instant reloads stay unlocked
+      if (
+        serverStatus.lastVerifiedStripeSessionId &&
+        STRIPE_SESSION_ID_REGEX.test(serverStatus.lastVerifiedStripeSessionId)
+      ) {
+        persistVerifiedPlanToFirestore(
+          fbUser.uid,
+          fbUser.email,
+          serverPlan,
+          serverStatus.status,
+          {
+            stripeCustomerId: serverStatus.stripeCustomerId || undefined,
+            stripeSubscriptionId: serverStatus.stripeSubscriptionId || undefined,
+            lastVerifiedStripeSessionId: serverStatus.lastVerifiedStripeSessionId,
+          }
+        ).catch(() => {});
+      }
+    }
+
+    return serverStatus;
+  };
 
   useEffect(() => {
     let unsubscribeDoc: (() => void) | null = null;
@@ -110,13 +245,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (fbUser) => {
+      if (unsubscribeDoc) {
+        unsubscribeDoc();
+        unsubscribeDoc = null;
+      }
       setFirebaseUser(fbUser);
 
       if (fbUser) {
+        if (verifiedServerSubRef.current && verifiedServerSubRef.current.uid !== fbUser.uid) {
+          verifiedServerSubRef.current = null;
+        }
         const userDocRef = doc(db, 'users', fbUser.uid);
+
+        // Immediately reconcile with authoritative Stripe backend (prevents stale 'free' locks)
+        if (!fbUser.isAnonymous) {
+          syncServerSubscriptionForUser(fbUser, false).catch(() => {});
+        }
 
         // Realtime listener for user profile doc in Firestore
         unsubscribeDoc = onSnapshot(userDocRef, async (snap) => {
+          const cachedServer =
+            verifiedServerSubRef.current && verifiedServerSubRef.current.uid === fbUser.uid
+              ? verifiedServerSubRef.current
+              : null;
+
           if (snap.exists()) {
             const data = snap.data();
             const effectiveEmail = fbUser.email || data.email || null;
@@ -132,16 +284,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   const subData = subSnap.data();
                   const subStatus = String(subData.status || '').toLowerCase();
                   const subPlan = normalizeUserPlan(subData.plan);
-                  if ((subStatus === 'active' || subStatus === 'trialing') && subPlan !== 'free') {
+                  if ((subStatus === 'active' || subStatus === 'trialing' || subStatus === 'past_due') && subPlan !== 'free') {
                     resolvedPlan = subPlan;
                   }
                 }
               } catch {}
             }
 
+            // Always honor a server-verified active paid plan over a stale Firestore snapshot
+            if (!isSuper && cachedServer?.isActive && cachedServer.plan !== 'free') {
+              resolvedPlan = pickHigherPlan(resolvedPlan, cachedServer.plan);
+            }
+
             const userPlanValue: UserPlan = isSuper
               ? (adminPreviewPlanRef.current || 'enterprise')
               : resolvedPlan;
+
+            if (!isSuper) {
+              broadcastPlanChange(userPlanValue);
+            }
 
             setUser({
               uid: fbUser.uid,
@@ -155,9 +316,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               isAnonymous: fbUser.isAnonymous,
               isSuperAdmin: isSuper,
               createdAt: typeof data.createdAt === 'string' ? data.createdAt : undefined,
-              stripeCustomerId: typeof data.stripeCustomerId === 'string' ? data.stripeCustomerId : undefined,
-              stripeSubscriptionId: typeof data.stripeSubscriptionId === 'string' ? data.stripeSubscriptionId : undefined,
-              lastVerifiedStripeSessionId: typeof data.lastVerifiedStripeSessionId === 'string' ? data.lastVerifiedStripeSessionId : undefined,
+              stripeCustomerId: cachedServer?.stripeCustomerId || (typeof data.stripeCustomerId === 'string' ? data.stripeCustomerId : undefined),
+              stripeSubscriptionId: cachedServer?.stripeSubscriptionId || (typeof data.stripeSubscriptionId === 'string' ? data.stripeSubscriptionId : undefined),
+              lastVerifiedStripeSessionId: cachedServer?.lastVerifiedStripeSessionId || (typeof data.lastVerifiedStripeSessionId === 'string' ? data.lastVerifiedStripeSessionId : undefined),
               dismissedNotificationIds: Array.isArray(data.dismissedNotificationIds) ? data.dismissedNotificationIds : [],
               readNotificationIds: Array.isArray(data.readNotificationIds) ? data.readNotificationIds : []
             });
@@ -165,12 +326,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             // Default user profile if document doesn't exist yet
             const effectiveEmail = fbUser.email;
             const isSuper = isSuperAdminEmail(effectiveEmail);
+            const fallbackPlan: UserPlan = isSuper
+              ? (adminPreviewPlanRef.current || 'enterprise')
+              : (cachedServer?.isActive ? cachedServer.plan : 'free');
             setUser({
               uid: fbUser.uid,
               email: effectiveEmail,
-              plan: isSuper ? (adminPreviewPlanRef.current || 'enterprise') : 'free',
+              plan: fallbackPlan,
               role: isSuper ? 'admin' : 'user',
               fullName: fbUser.displayName || (isSuper ? 'Super Administrateur StartBill' : undefined),
+              stripeCustomerId: cachedServer?.stripeCustomerId,
+              stripeSubscriptionId: cachedServer?.stripeSubscriptionId,
+              lastVerifiedStripeSessionId: cachedServer?.lastVerifiedStripeSessionId,
               isAnonymous: fbUser.isAnonymous,
               isSuperAdmin: isSuper
             });
@@ -180,21 +347,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           console.warn("AuthContext doc listener warning:", err);
           const effectiveEmail = fbUser.email;
           const isSuper = isSuperAdminEmail(effectiveEmail);
+          const cachedServer =
+            verifiedServerSubRef.current && verifiedServerSubRef.current.uid === fbUser.uid
+              ? verifiedServerSubRef.current
+              : null;
           setUser({
             uid: fbUser.uid,
             email: effectiveEmail,
-            plan: isSuper ? (adminPreviewPlanRef.current || 'enterprise') : 'free',
+            plan: isSuper ? (adminPreviewPlanRef.current || 'enterprise') : (cachedServer?.isActive ? cachedServer.plan : 'free'),
             role: isSuper ? 'admin' : 'user',
+            stripeCustomerId: cachedServer?.stripeCustomerId,
+            stripeSubscriptionId: cachedServer?.stripeSubscriptionId,
+            lastVerifiedStripeSessionId: cachedServer?.lastVerifiedStripeSessionId,
             isAnonymous: fbUser.isAnonymous,
             isSuperAdmin: isSuper
           });
           setLoading(false);
         });
       } else {
-        if (unsubscribeDoc) {
-          unsubscribeDoc();
-          unsubscribeDoc = null;
-        }
+        verifiedServerSubRef.current = null;
         setUser(null);
         setLoading(false);
       }
@@ -477,7 +648,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const safePlan: UserPlan = normalizeUserPlan(newPlan);
     const isAdminActor = Boolean(user?.isSuperAdmin || isSuperAdminEmail(user?.email || firebaseUser?.email));
     const hasValidStripeProof = Boolean(
-      stripeProof?.stripeSessionId && /^cs_(test|live)_[A-Za-z0-9_]{8,200}$/.test(stripeProof.stripeSessionId)
+      stripeProof?.stripeSessionId && STRIPE_SESSION_ID_REGEX.test(stripeProof.stripeSessionId)
     );
 
     if ((safePlan === 'start' || safePlan === 'pro' || safePlan === 'enterprise') && !isAdminActor && !hasValidStripeProof) {
@@ -490,10 +661,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAdminPreviewPlan(nextPreview);
     }
 
-    try {
-      localStorage.setItem('startbill_user_plan', safePlan);
-      localStorage.setItem('startbill_is_pro', safePlan === 'pro' || safePlan === 'enterprise' ? 'true' : 'false');
-    } catch {}
+    const targetUid = firebaseUser?.uid || user?.uid;
+    if (targetUid && hasValidStripeProof && (safePlan === 'start' || safePlan === 'pro' || safePlan === 'enterprise')) {
+      verifiedServerSubRef.current = {
+        uid: targetUid,
+        plan: safePlan,
+        status: 'active',
+        isActive: true,
+        stripeCustomerId: stripeProof?.stripeCustomerId,
+        stripeSubscriptionId: stripeProof?.stripeSubscriptionId,
+        lastVerifiedStripeSessionId: stripeProof?.stripeSessionId,
+      };
+    }
+
+    broadcastPlanChange(safePlan);
 
     setUser(prev => prev ? {
       ...prev,
@@ -506,39 +687,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // If Super Admin is previewing a plan locally without Stripe checkout, avoid overwriting their Firestore account plan
     if (isAdminActor && !hasValidStripeProof) return;
 
-    const targetUid = firebaseUser?.uid;
     if (!targetUid) return;
 
-    try {
-      const userDocRef = doc(db, 'users', targetUid);
-      await setDoc(userDocRef, {
-        plan: safePlan,
-        ...(stripeProof?.stripeCustomerId ? { stripeCustomerId: stripeProof.stripeCustomerId } : {}),
-        ...(stripeProof?.stripeSubscriptionId ? { stripeSubscriptionId: stripeProof.stripeSubscriptionId } : {}),
-        ...(stripeProof?.stripeSessionId ? { lastVerifiedStripeSessionId: stripeProof.stripeSessionId } : {}),
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
+    await persistVerifiedPlanToFirestore(
+      targetUid,
+      user?.email || firebaseUser?.email || null,
+      safePlan,
+      safePlan === 'free' ? 'canceled' : 'active',
+      {
+        stripeCustomerId: stripeProof?.stripeCustomerId,
+        stripeSubscriptionId: stripeProof?.stripeSubscriptionId,
+        lastVerifiedStripeSessionId: stripeProof?.stripeSessionId,
+      }
+    );
+  };
 
-      const subId = `sub_${targetUid}`;
-      await setDoc(doc(db, 'subscriptions', subId), {
-        id: subId,
-        userId: targetUid,
-        userEmail: user?.email || firebaseUser?.email || '',
-        plan: safePlan,
-        status: safePlan === 'free' ? 'canceled' : 'active',
-        ...(stripeProof?.stripeCustomerId ? { stripeCustomerId: stripeProof.stripeCustomerId } : {}),
-        ...(stripeProof?.stripeSubscriptionId ? { stripeSubscriptionId: stripeProof.stripeSubscriptionId } : {}),
-        ...(stripeProof?.stripeSessionId ? { lastVerifiedStripeSessionId: stripeProof.stripeSessionId } : {}),
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
-    } catch (error) {
-      console.warn("Notice updating user plan in Firestore:", error);
-    }
+  const refreshSubscriptionStatus = async (forceRefresh = true): Promise<StripeSubscriptionStatus | null> => {
+    const activeFbUser = auth.currentUser || firebaseUser;
+    if (!activeFbUser || activeFbUser.isAnonymous) return null;
+    return syncServerSubscriptionForUser(activeFbUser, forceRefresh);
   };
 
   const signOutUser = async () => {
     await signOut(auth);
     adminPreviewPlanRef.current = null;
+    verifiedServerSubRef.current = null;
     setAdminPreviewPlan(null);
     try {
       localStorage.removeItem('startbill_active_user');
@@ -579,6 +752,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       sendVerificationEmail,
       refreshEmailVerification,
       updateUserPlan,
+      refreshSubscriptionStatus,
       signOutUser,
       canAccess
     }}>

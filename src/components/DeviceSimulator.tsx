@@ -1455,8 +1455,8 @@ export default function DeviceSimulator({
                   onClick={() => {
                     if (isLockedByPlan) {
                       triggerToast(
-                        effectivePlan === 'free'
-                          ? `Fonctionnalité réservée au forfait Pro. Passez en Pro pour l'activer.`
+                        effectivePlan === 'start'
+                          ? `Module inclus dans le forfait Pro (votre forfait actuel : Start). Passez en Pro pour l'activer.`
                           : `Fonctionnalité réservée au forfait Pro. Passez en Pro pour l'activer.`
                       );
                       openUpgradeModal('pro');
@@ -3694,7 +3694,7 @@ export default function DeviceSimulator({
             totalRevenue={totalRevenue}
             totalTax={totalTax}
             dbInvoices={activeInvoicesList}
-            isPro={isPro}
+            isPro={effectivePlan === 'pro'}
           />
         )}
 

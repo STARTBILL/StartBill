@@ -29,7 +29,7 @@ export const SubscriptionResultPage: React.FC<SubscriptionResultPageProps> = ({
   setScreen,
   onPlanActivated,
 }) => {
-  const { firebaseUser, loading: authLoading, updateUserPlan } = useAuth();
+  const { firebaseUser, loading: authLoading, updateUserPlan, refreshSubscriptionStatus } = useAuth();
   const [verifying, setVerifying] = useState<boolean>(mode === 'success');
   const [result, setResult] = useState<VerifiedCheckoutResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -79,7 +79,12 @@ export const SubscriptionResultPage: React.FC<SubscriptionResultPageProps> = ({
           });
           window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: res.planId } }));
           if (onPlanActivated) onPlanActivated(res.planId);
-        } catch {}
+        } catch (activationErr) {
+          console.warn('[SubscriptionResultPage] Direct plan activation fallback:', activationErr);
+          await refreshSubscriptionStatus(true).catch(() => {});
+          window.dispatchEvent(new CustomEvent('startbill-plan-changed', { detail: { plan: res.planId } }));
+          if (onPlanActivated) onPlanActivated(res.planId);
+        }
         setVerifying(false);
       })
       .catch((err: any) => {
