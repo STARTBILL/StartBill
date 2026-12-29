@@ -1838,11 +1838,23 @@ app.post('/api/stripe/create-checkout-session', stripeRateLimiter, requireFireba
       console.info(`[Stripe Checkout] Placeholder priceId detected in config/plans.js for "${planId}" (${interval}). Using server-side CAD price_data fallback.`);
     }
 
+    const configuredTaxRateIds = (process.env.STRIPE_TAX_RATE_IDS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^txr_[A-Za-z0-9_]{6,120}$/.test(s));
+    const useExplicitTaxRates = configuredTaxRateIds.length > 0;
+    const useAutomaticTax = !useExplicitTaxRates && region === 'canada' && process.env.STRIPE_AUTOMATIC_TAX !== 'false';
+
     const lineItem: Stripe.Checkout.SessionCreateParams.LineItem = configuredPriceId
-      ? { price: configuredPriceId, quantity: 1 }
+      ? {
+          price: configuredPriceId,
+          quantity: 1,
+          ...(useExplicitTaxRates ? { tax_rates: configuredTaxRateIds } : {}),
+        }
       : {
           price_data: {
             currency,
+            tax_behavior: 'exclusive',
             product_data: {
               name: `StartBill ${planConfig.name}`,
               description: `Abonnement ${interval === 'yearly' ? 'annuel (-20%)' : 'mensuel'} à StartBill SaaS`,
@@ -1853,12 +1865,22 @@ app.post('/api/stripe/create-checkout-session', stripeRateLimiter, requireFireba
             },
           },
           quantity: 1,
+          ...(useExplicitTaxRates ? { tax_rates: configuredTaxRateIds } : {}),
         };
 
-    const session = await stripe.checkout.sessions.create({
+    const checkoutParams: Stripe.Checkout.SessionCreateParams = {
       mode: 'subscription',
       customer: customerId,
       client_reference_id: verifiedUserId,
+      billing_address_collection: useAutomaticTax || useExplicitTaxRates ? 'required' : 'auto',
+      customer_update: {
+        address: 'auto',
+        name: 'auto',
+      },
+      tax_id_collection: {
+        enabled: true,
+      },
+      ...(useAutomaticTax ? { automatic_tax: { enabled: true } } : {}),
       metadata: {
         userId: verifiedUserId,
         planId,
@@ -1866,6 +1888,7 @@ app.post('/api/stripe/create-checkout-session', stripeRateLimiter, requireFireba
         region,
       },
       subscription_data: {
+        ...(useExplicitTaxRates ? { default_tax_rates: configuredTaxRateIds } : {}),
         metadata: {
           userId: verifiedUserId,
           planId,
@@ -1876,16 +1899,31 @@ app.post('/api/stripe/create-checkout-session', stripeRateLimiter, requireFireba
       line_items: [lineItem],
       success_url: `${origin}/abonnement/succes?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${origin}/abonnement/annule`,
-    });
+    };
+
+    const session = await stripe.checkout.sessions.create(checkoutParams);
 
     res.json({
       url: session.url,
       sessionId: session.id,
       customerId,
       usingConfiguredPriceId: Boolean(configuredPriceId),
+      taxMode: useExplicitTaxRates ? 'tax_rates' : (useAutomaticTax ? 'automatic_tax' : 'none'),
     });
   } catch (err: any) {
     console.error('[Stripe Checkout] Error:', err?.type || err?.code || 'unknown');
+    const rawMsg = typeof err?.message === 'string' ? err.message.toLowerCase() : '';
+    if (
+      rawMsg.includes('stripe tax') ||
+      rawMsg.includes('automatic_tax') ||
+      rawMsg.includes('head office') ||
+      rawMsg.includes('tax registration')
+    ) {
+      res.status(400).json({
+        error: 'Stripe Tax n’est pas encore activé dans votre compte Stripe. Activez Stripe Tax (adresse du siège + inscriptions TPS/TVQ/TVH) dans votre Tableau de bord Stripe, ou configurez STRIPE_TAX_RATE_IDS.',
+      });
+      return;
+    }
     const mapped = mapStripeErrorToResponse(
       err,
       'Erreur lors de la création de la session Stripe Checkout.',

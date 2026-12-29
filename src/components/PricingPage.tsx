@@ -300,6 +300,10 @@ export const PricingPage: React.FC<PricingPageProps> = ({
     {
       question: 'Y a-t-il une période d’essai sans carte de crédit ?',
       answer: 'Oui. Le forfait Gratuit inclut clients, produits et dépenses illimités ainsi que 5 jours de factures illimitées sans carte de crédit requise. Tu ne paies que si tu choisis un forfait Start ou Pro.'
+    },
+    {
+      question: 'Les taxes (TPS/TVQ/TVH) sont-elles incluses dans les prix affichés ?',
+      answer: 'Non, les tarifs affichés sont hors taxes. Les taxes applicables (TPS, TVQ ou TVH selon votre province de facturation) sont calculées automatiquement sur la page de paiement Stripe et détaillées sur votre reçu.'
     }
   ];
 
@@ -320,7 +324,7 @@ export const PricingPage: React.FC<PricingPageProps> = ({
         </div>
 
         <p className="text-xs font-semibold text-blue-700 tracking-wide">
-          Tarification transparente en CAD · Sans frais cachés
+          Tarification transparente en CAD · Taxes applicables (TPS/TVQ/TVH) calculées au paiement
         </p>
 
         <h1 className="text-2xl sm:text-4xl font-black text-slate-900 tracking-tight">
@@ -513,9 +517,14 @@ export const PricingPage: React.FC<PricingPageProps> = ({
                       {plan.period}
                     </span>
                   </div>
+                  {plan.price > 0 && (
+                    <div className="text-[11px] font-semibold text-slate-500 mt-1">
+                      + taxes applicables{region === 'canada' ? ' (TPS/TVQ/TVH selon votre province)' : ''}
+                    </div>
+                  )}
                   {isAnnual && plan.price > 0 && (
-                    <div className="text-[11px] text-emerald-600 font-bold mt-1">
-                      Facturé annuellement ({(plan.price * 12).toLocaleString('fr-FR')} {plan.currencyDisplay}/an)
+                    <div className="text-[11px] text-emerald-600 font-bold mt-0.5">
+                      Facturé annuellement ({(plan.price * 12).toLocaleString('fr-FR')} {plan.currencyDisplay}/an + taxes)
                     </div>
                   )}
                 </div>
