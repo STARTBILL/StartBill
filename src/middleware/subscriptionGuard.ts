@@ -68,8 +68,8 @@ export function createRequireActiveSubscription(
       return;
     }
 
-    // Les administrateurs vérifiés conservent l'accès de supervision
-    if (email && adminEmails.includes(email)) {
+    // Les administrateurs vérifiés (courriel confirmé) conservent l'accès de supervision
+    if (req.authUser?.emailVerified === true && email && adminEmails.includes(email)) {
       next();
       return;
     }

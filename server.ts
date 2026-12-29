@@ -36,6 +36,8 @@ const PORT = Number(process.env.PORT) || 3000;
 // Initialize Firebase Client SDK (for public/webhook Firestore ops) & Firebase Admin Auth (verifyIdToken only - zero IAM needed)
 let db: any = null;
 let adminAuth: AdminAuth | null = null;
+let firebaseProjectId = '';
+let firebaseDatabaseId = '(default)';
 try {
   const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
   let projectId = (process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
@@ -43,18 +45,89 @@ try {
     const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8'));
     if (firebaseConfig?.projectId && firebaseConfig.projectId !== 'remixed-project-id') {
       projectId = firebaseConfig.projectId;
+      firebaseProjectId = firebaseConfig.projectId;
+      firebaseDatabaseId = firebaseConfig.firestoreDatabaseId || '(default)';
       const fbApp = initializeApp(firebaseConfig, 'stripe-server-app');
       db = getFirestore(fbApp, firebaseConfig.firestoreDatabaseId);
       console.log('[Stripe Server] Connected to Firestore database for subscription sync.');
     }
   }
   if (projectId) {
+    firebaseProjectId = projectId;
     const adminApp = getAdminApps().length ? getAdminApp() : initializeAdminApp({ projectId });
     adminAuth = getAdminAuth(adminApp);
     console.log(`[Auth Server] Firebase ID token verifier initialized for project "${projectId}".`);
   }
 } catch (err: any) {
   console.warn('[Server] Firebase init warning:', err.message);
+}
+
+function decodeFirestoreRestValue(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('nullValue' in val) return null;
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('arrayValue' in val) {
+    return Array.isArray(val.arrayValue?.values)
+      ? val.arrayValue.values.map(decodeFirestoreRestValue)
+      : [];
+  }
+  if ('mapValue' in val) {
+    const out: Record<string, any> = {};
+    const fields = val.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function fetchInvoiceViaUserToken(
+  invoiceId: string,
+  bearerToken: string
+): Promise<{ ok: true; data: Record<string, any> } | { ok: false; status: number; error: string }> {
+  if (!firebaseProjectId) {
+    return { ok: false, status: 503, error: 'Base de données non configurée sur le serveur.' };
+  }
+  const encodedDb = encodeURIComponent(firebaseDatabaseId || '(default)');
+  const encodedId = encodeURIComponent(invoiceId);
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodedDb}/documents/invoices/${encodedId}`;
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${bearerToken}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (response.status === 404) {
+      return { ok: false, status: 404, error: 'Facture introuvable dans votre compte.' };
+    }
+    if (response.status === 403 || response.status === 401) {
+      return { ok: false, status: 403, error: 'Accès refusé à cette facture.' };
+    }
+    if (!response.ok) {
+      console.error('[Invoice Verify] Firestore REST returned status:', response.status);
+      return { ok: false, status: 503, error: 'Impossible de vérifier cette facture auprès de la base de données.' };
+    }
+
+    const body = await response.json();
+    const fields = body?.fields || {};
+    const decoded: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      decoded[k] = decodeFirestoreRestValue(v);
+    }
+    return { ok: true, data: decoded };
+  } catch (err: any) {
+    console.error('[Invoice Verify] Firestore REST fetch failed:', err?.name || err?.code || 'unknown');
+    return { ok: false, status: 503, error: 'Délai dépassé lors de la vérification de la facture.' };
+  }
 }
 
 // -------------------------------------------------------------
@@ -587,48 +660,9 @@ async function resolveAuthoritativeSubscription(
     return cached;
   }
 
-  // 2. Lecture directe dans Firestore si accessible
-  let dbCustomerId = cached?.stripeCustomerId || userToCustomerMap.get(userId);
-  let dbSessionId = cached?.lastVerifiedStripeSessionId;
-  if (db) {
-    try {
-      const subSnap = await getDoc(doc(db, 'subscriptions', `sub_${userId}`));
-      if (subSnap.exists()) {
-        const d = subSnap.data();
-        if (typeof d.stripeCustomerId === 'string') {
-          dbCustomerId = d.stripeCustomerId;
-        }
-        if (typeof d.lastVerifiedStripeSessionId === 'string' && !dbSessionId) {
-          dbSessionId = d.lastVerifiedStripeSessionId;
-        }
-        if (
-          !forceRefresh &&
-          d.status &&
-          d.plan &&
-          d.plan !== 'free' &&
-          d.stripeSubscriptionId
-        ) {
-          const fromDb: AuthoritativeSubscriptionRecord = {
-            userId,
-            userEmail: typeof d.userEmail === 'string' ? d.userEmail : verifiedEmail,
-            plan: (d.plan === 'pro' ? 'pro' : d.plan === 'start' ? 'start' : 'free'),
-            status: mapStripeSubscriptionStatus(String(d.status)),
-            stripeCustomerId: typeof d.stripeCustomerId === 'string' ? d.stripeCustomerId : undefined,
-            stripeSubscriptionId: typeof d.stripeSubscriptionId === 'string' ? d.stripeSubscriptionId : undefined,
-            stripePriceId: typeof d.stripePriceId === 'string' ? d.stripePriceId : undefined,
-            planInterval: d.planInterval === 'yearly' ? 'yearly' : (d.planInterval === 'monthly' ? 'monthly' : undefined),
-            currentPeriodEnd: typeof d.currentPeriodEnd === 'string' ? d.currentPeriodEnd : null,
-            cancelAtPeriodEnd: typeof d.cancelAtPeriodEnd === 'boolean' ? d.cancelAtPeriodEnd : undefined,
-            lastVerifiedStripeSessionId: typeof d.lastVerifiedStripeSessionId === 'string' ? d.lastVerifiedStripeSessionId : dbSessionId,
-            source: 'firestore',
-            updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : new Date().toISOString(),
-          };
-          subscriptionsByUserId.set(userId, fromDb);
-          return fromDb;
-        }
-      }
-    } catch {}
-  }
+  // 2. Indice non-autoritaire de customerId / sessionId depuis le cache mémoire (ne jamais faire confiance à Firestore comme preuve d'abonnement payant)
+  const dbCustomerId = cached?.stripeCustomerId || userToCustomerMap.get(userId);
+  const dbSessionId = cached?.lastVerifiedStripeSessionId;
 
   // 3. Fallback autoritaire auprès de l'API Stripe (récupère le vrai abonnement actif + session Checkout si disponible)
   if (stripe) {
@@ -660,7 +694,7 @@ async function resolveAuthoritativeSubscription(
 
         if (bestSub) {
           const mappedStatus = mapStripeSubscriptionStatus(bestSub.status);
-          const resolvedPlan = hasActiveSubscriptionStatus(mappedStatus) || mappedStatus === 'past_due'
+          const resolvedPlan = hasActiveSubscriptionStatus(mappedStatus)
             ? resolvePlanFromSubscription(bestSub)
             : 'free';
 
@@ -1078,7 +1112,8 @@ function isAllowedCorsOrigin(rawOrigin: string): boolean {
     }
     if (
       parsed.protocol === 'https:' &&
-      (parsed.hostname.endsWith('.startbill.ca') || parsed.hostname.endsWith('.run.app'))
+      (parsed.hostname.endsWith('.startbill.ca') ||
+        /^ais-(?:dev|pre)-rjf6ppcxd26epo7jpxrytn-[a-z0-9-]+\.run\.app$/.test(parsed.hostname))
     ) {
       return true;
     }
@@ -1217,22 +1252,27 @@ app.use(createRegionIsolationMiddleware(db));
 export const PRIMARY_ADMIN_EMAIL = 'contact.startbill@gmail.com';
 export const CANADA_ADMIN_EMAIL = 'admin.canada@startbill.com';
 
+export function isVerifiedAdminAuthUser(authUser?: AuthenticatedRegionRequest['authUser']): boolean {
+  if (!authUser?.uid || authUser.emailVerified !== true) {
+    return false;
+  }
+  const verifiedEmail = (authUser.email || '').toLowerCase().trim();
+  return (
+    verifiedEmail === PRIMARY_ADMIN_EMAIL.toLowerCase() ||
+    verifiedEmail === CANADA_ADMIN_EMAIL.toLowerCase()
+  );
+}
+
 export function adminRbacMiddleware(
   req: AuthenticatedRegionRequest,
   res: Response,
   next: NextFunction
 ): void {
-  const verifiedEmail = (req.authUser?.email || '').toLowerCase().trim();
-  const isAuthorized =
-    Boolean(req.authUser?.uid) &&
-    (verifiedEmail === PRIMARY_ADMIN_EMAIL.toLowerCase() ||
-      verifiedEmail === CANADA_ADMIN_EMAIL.toLowerCase());
-
-  if (!isAuthorized) {
+  if (!isVerifiedAdminAuthUser(req.authUser)) {
     res.status(403).json({
       success: false,
       statusCode: 403,
-      error: '403 Forbidden: Accès refusé. Cette ressource est strictement réservée au compte administrateur authentifié.',
+      error: '403 Forbidden: Accès refusé. Un compte administrateur authentifié avec courriel vérifié est requis.',
     });
     return;
   }
@@ -1671,7 +1711,7 @@ function isAllowedAppOrigin(candidate?: string): string | null {
     if (
       exactAllowed.includes(parsed.origin) ||
       parsed.hostname.endsWith('.startbill.ca') ||
-      parsed.hostname.endsWith('.run.app')
+      /^ais-(?:dev|pre)-rjf6ppcxd26epo7jpxrytn-[a-z0-9-]+\.run\.app$/.test(parsed.hostname)
     ) {
       return parsed.origin;
     }
@@ -1819,9 +1859,7 @@ app.post('/api/stripe/create-portal-session', stripeRateLimiter, requireFirebase
 
     const verifiedUid = req.authUser!.uid;
     const verifiedEmail = (req.authUser!.email || '').toLowerCase();
-    const isAdminActor =
-      verifiedEmail === PRIMARY_ADMIN_EMAIL.toLowerCase() ||
-      verifiedEmail === CANADA_ADMIN_EMAIL.toLowerCase();
+    const isAdminActor = isVerifiedAdminAuthUser(req.authUser);
 
     let resolvedCustomerId = '';
 
@@ -1927,7 +1965,8 @@ app.get('/api/stripe/subscription-status', stripeRateLimiter, requireFirebaseAut
     res.json({
       success: true,
       isActive,
-      plan: isActive || status === 'past_due' ? (record?.plan || 'free') : 'free',
+      pastDue: status === 'past_due',
+      plan: isActive ? (record?.plan || 'free') : 'free',
       status,
       stripeCustomerId: record?.stripeCustomerId || null,
       stripeSubscriptionId: record?.stripeSubscriptionId || null,
@@ -1940,10 +1979,10 @@ app.get('/api/stripe/subscription-status', stripeRateLimiter, requireFirebaseAut
       updatedAt: record?.updatedAt || null,
     });
   } catch (err: any) {
-    console.error('[Subscription Status] Error:', err);
+    console.error('[Subscription Status] Error:', err?.type || err?.code || 'unknown');
     res.status(500).json({
       success: false,
-      error: err?.message || 'Erreur lors de la vérification du statut d’abonnement.',
+      error: 'Erreur lors de la vérification du statut d’abonnement.',
     });
   }
 });
@@ -2021,26 +2060,78 @@ app.post('/api/stripe/create-invoice-payment', stripeRateLimiter, requireFirebas
     }
 
     const safeInvoiceId = invoiceId.trim();
-    const safeClientName = clientName.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, 200);
-
-    // Ownership & anti-tampering verification when invoice exists in Firestore
-    if (db) {
-      try {
-        const invSnap = await getDoc(doc(db, 'invoices', safeInvoiceId));
-        if (invSnap.exists()) {
-          const invData = invSnap.data();
-          if (invData.userId && invData.userId !== req.authUser!.uid) {
-            res.status(403).json({ error: 'Accès refusé à cette facture.' });
-            return;
-          }
-          const maxAllowed = Number(invData.remainingBalance ?? invData.total ?? numericAmount);
-          if (Number.isFinite(maxAllowed) && numericAmount > maxAllowed + 0.05) {
-            res.status(400).json({ error: 'Le montant demandé dépasse le solde dû de la facture.' });
-            return;
-          }
-        }
-      } catch {}
+    const authHeader = req.headers.authorization || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!bearerToken) {
+      res.status(401).json({ error: 'Jeton d’authentification requis.' });
+      return;
     }
+
+    // Verification autoritaire fail-closed via Firestore REST avec le jeton de l'utilisateur
+    const invLookup = await fetchInvoiceViaUserToken(safeInvoiceId, bearerToken);
+    if (invLookup.ok === false) {
+      res.status(invLookup.status).json({ error: invLookup.error });
+      return;
+    }
+
+    const invData = invLookup.data;
+    if (invData.userId !== req.authUser!.uid) {
+      res.status(403).json({ error: 'Accès refusé à cette facture.' });
+      return;
+    }
+
+    const normalizedStatus = String(invData.status || '').trim().toLowerCase();
+    const normalizedPayStatus = String(invData.paymentStatus || '').trim().toLowerCase();
+    if (
+      normalizedStatus === 'payée' ||
+      normalizedStatus === 'payee' ||
+      normalizedStatus === 'paid' ||
+      normalizedPayStatus === 'paid'
+    ) {
+      res.status(409).json({ error: 'Cette facture est déjà marquée comme payée.' });
+      return;
+    }
+
+    const totalNum = Number(invData.total);
+    const amountPaidNum = Number(invData.amountPaid ?? 0);
+    const hasRemaining = invData.remainingBalance !== undefined && invData.remainingBalance !== null && Number.isFinite(Number(invData.remainingBalance));
+    const authoritativeAmount = hasRemaining
+      ? Number(invData.remainingBalance)
+      : (Number.isFinite(totalNum) ? Math.max(0, Number((totalNum - (Number.isFinite(amountPaidNum) ? amountPaidNum : 0)).toFixed(2))) : NaN);
+
+    if (!Number.isFinite(authoritativeAmount) || authoritativeAmount <= 0 || authoritativeAmount > 1_000_000) {
+      res.status(409).json({ error: 'Aucun solde dû à régler sur cette facture.' });
+      return;
+    }
+
+    const dbCurrencyRaw = typeof invData.currency === 'string' && invData.currency.trim()
+      ? invData.currency.trim().toLowerCase()
+      : 'cad';
+    const authoritativeCurrency = allowedCurrencies.includes(dbCurrencyRaw) ? dbCurrencyRaw : 'cad';
+    if (normalizedCurrency !== authoritativeCurrency) {
+      res.status(400).json({ error: 'La devise demandée ne correspond pas à la facture enregistrée.' });
+      return;
+    }
+
+    if (Math.abs(numericAmount - authoritativeAmount) > 0.05) {
+      res.status(400).json({ error: 'Le montant demandé ne correspond pas au solde dû de la facture.' });
+      return;
+    }
+
+    const authIsZeroDecimal = authoritativeCurrency === 'xof';
+    const authoritativeUnitAmount = authIsZeroDecimal
+      ? Math.round(authoritativeAmount)
+      : Math.round(authoritativeAmount * 100);
+    const authMinUnitAmount = authIsZeroDecimal ? 350 : 50;
+    if (authoritativeUnitAmount < authMinUnitAmount) {
+      res.status(400).json({ error: 'Le solde de la facture est inférieur au minimum Stripe autorisé.' });
+      return;
+    }
+
+    const rawDbClientName = typeof invData.clientName === 'string' && invData.clientName.trim()
+      ? invData.clientName
+      : clientName;
+    const safeClientName = rawDbClientName.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, 200);
 
     const origin = getAppOrigin(req);
 
@@ -2053,16 +2144,18 @@ app.post('/api/stripe/create-invoice-payment', stripeRateLimiter, requireFirebas
         invoiceId: safeInvoiceId,
         clientName: safeClientName,
         userId: req.authUser!.uid,
+        expectedAmount: String(authoritativeAmount),
+        currency: authoritativeCurrency,
       },
       line_items: [
         {
           price_data: {
-            currency: normalizedCurrency,
+            currency: authoritativeCurrency,
             product_data: {
               name: `Règlement Facture ${safeInvoiceId}`,
               description: `Facture émise pour ${safeClientName}`,
             },
-            unit_amount: unitAmount,
+            unit_amount: authoritativeUnitAmount,
           },
           quantity: 1,
         },
@@ -2103,9 +2196,7 @@ app.post('/api/stripe/verify-checkout-session', stripeRateLimiter, requireFireba
     const sessionId = rawSessionId.trim();
     const verifiedUid = req.authUser!.uid;
     const verifiedEmail = (req.authUser!.email || '').toLowerCase();
-    const isAdminActor =
-      verifiedEmail === PRIMARY_ADMIN_EMAIL.toLowerCase() ||
-      verifiedEmail === CANADA_ADMIN_EMAIL.toLowerCase();
+    const isAdminActor = isVerifiedAdminAuthUser(req.authUser);
 
     const session = await stripe.checkout.sessions.retrieve(sessionId, {
       expand: ['subscription'],
@@ -2233,8 +2324,8 @@ app.post('/api/stripe/verify-checkout-session', stripeRateLimiter, requireFireba
 
     res.status(400).json({ verified: false, error: 'Mode de session Stripe non pris en charge.' });
   } catch (err: any) {
-    console.error('[Stripe Verify Session] Error:', err);
-    res.status(500).json({ verified: false, error: err?.message || 'Erreur lors de la vérification Stripe.' });
+    console.error('[Stripe Verify Session] Error:', err?.type || err?.code || 'unknown');
+    res.status(500).json({ verified: false, error: 'Erreur lors de la vérification du paiement Stripe.' });
   }
 });
 
@@ -2577,7 +2668,9 @@ app.use('/api', (err: any, _req: Request, res: Response, _next: NextFunction) =>
   const message =
     err?.type === 'entity.too.large'
       ? 'Fichier trop volumineux pour le serveur. Essayez une image plus légère.'
-      : (typeof err?.message === 'string' && err.message.trim()) || 'Erreur interne du serveur API.';
+      : (status < 500 && typeof err?.message === 'string' && err.message.trim())
+        ? err.message.trim()
+        : 'Erreur interne du serveur API.';
   res.status(status).json({ error: message });
 });
 

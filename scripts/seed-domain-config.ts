@@ -8,10 +8,16 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const ADMIN_EMAIL = 'contact.startbill@gmail.com';
-const ADMIN_DEFAULT_PASSWORD = 'StartBillAdmin2026!';
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+const ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
 
 async function configureDomainInDatabase() {
+  if (!ADMIN_EMAIL || !ADMIN_PASSWORD) {
+    throw new Error(
+      'Variables d’environnement manquantes : définissez ADMIN_EMAIL et ADMIN_PASSWORD avant d’exécuter ce script.'
+    );
+  }
+
   console.log('--- CONFIGURATION DU DOMAINE STARTBILL.CA DANS LA BASE DE DONNÉES FIRESTORE ---');
 
   const configPath = path.resolve(__dirname, '../firebase-applet-config.json');
@@ -24,13 +30,9 @@ async function configureDomainInDatabase() {
   const auth = getAuth(app);
   const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
-  // Authenticate as Admin
-  try {
-    const cred = await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_DEFAULT_PASSWORD);
-    console.log(`Authentifié avec succès en tant qu'administrateur (${cred.user.email}, UID: ${cred.user.uid})`);
-  } catch (err: any) {
-    console.warn(`Avertissement auth admin : ${err.message}. Tentative d'écriture directe...`);
-  }
+  // Authenticate as Admin (fail closed if credentials are rejected)
+  const cred = await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  console.log(`Authentifié avec succès en tant qu'administrateur (UID: ${cred.user.uid})`);
 
   const now = new Date().toISOString();
 

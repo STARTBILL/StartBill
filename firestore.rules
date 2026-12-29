@@ -133,11 +133,8 @@ service cloud.firestore {
         isOptList(data, 'readNotificationIds', 500);
     }
 
-    function hasValidStripeSessionProof(data) {
-      return 'lastVerifiedStripeSessionId' in data &&
-        data.lastVerifiedStripeSessionId is string &&
-        data.lastVerifiedStripeSessionId.matches('^cs_(test|live)_[A-Za-z0-9_]{8,200}$');
-    }
+    // Billing fields (plan, stripeCustomerId, stripeSubscriptionId, lastVerifiedStripeSessionId)
+    // are strictly non-writable by regular clients to prevent forged self-upgrades.
 
     function isValidSubscription(data) {
       return 'userId' in data &&
@@ -324,7 +321,10 @@ service cloud.firestore {
           (!('role' in incoming()) || incoming().role == 'user') &&
           (!('isSuperAdmin' in incoming()) || incoming().isSuperAdmin == false) &&
           (!('uid' in incoming()) || incoming().uid == request.auth.uid) &&
-          (!('plan' in incoming()) || incoming().plan == 'free')
+          (!('plan' in incoming()) || incoming().plan == 'free') &&
+          !('stripeCustomerId' in incoming()) &&
+          !('stripeSubscriptionId' in incoming()) &&
+          !('lastVerifiedStripeSessionId' in incoming())
         )
       );
       allow update: if isValidId(userId) && isValidUser(incoming()) && (
@@ -334,7 +334,12 @@ service cloud.firestore {
           (!('isSuperAdmin' in incoming()) || (('isSuperAdmin' in existing()) && incoming().isSuperAdmin == existing().isSuperAdmin)) &&
           (!('uid' in incoming()) || !('uid' in existing()) || incoming().uid == existing().uid) &&
           (!('region' in incoming()) || !('region' in existing()) || incoming().region == existing().region) &&
-          (!('plan' in incoming()) || incoming().plan == 'free' || (('plan' in existing()) && incoming().plan == existing().plan) || (incoming().plan in ['start', 'pro'] && hasValidStripeSessionProof(incoming())))
+          !incoming().diff(existing()).affectedKeys().hasAny([
+            'plan',
+            'stripeCustomerId',
+            'stripeSubscriptionId',
+            'lastVerifiedStripeSessionId'
+          ])
         )
       );
       allow delete: if isValidId(userId) && (isAdmin() || isUserSelf(userId));
@@ -524,27 +529,12 @@ service cloud.firestore {
       );
     }
 
-    // Subscriptions: strict ownership, sub_<uid> confinement & Stripe session proof on paid plans
+    // Subscriptions: strict ownership read; client writes forbidden (Stripe API / admin only)
     match /subscriptions/{subscriptionId} {
       allow get: if isValidId(subscriptionId) && (isAdmin() || (isAuthenticated() && existing().userId == request.auth.uid));
       allow list: if isAdmin() || (isAuthenticated() && existing().userId == request.auth.uid);
-      allow create: if isValidId(subscriptionId) && isValidSubscription(incoming()) && (
-        isAdmin() || (
-          isAuthenticated() &&
-          subscriptionId == ('sub_' + request.auth.uid) &&
-          incoming().userId == request.auth.uid &&
-          (!('plan' in incoming()) || incoming().plan == 'free' || (incoming().plan in ['start', 'pro'] && hasValidStripeSessionProof(incoming())))
-        )
-      );
-      allow update: if isValidId(subscriptionId) && isValidSubscription(incoming()) && (
-        isAdmin() || (
-          isAuthenticated() &&
-          subscriptionId == ('sub_' + request.auth.uid) &&
-          existing().userId == request.auth.uid &&
-          incoming().userId == existing().userId &&
-          (!('plan' in incoming()) || incoming().plan == 'free' || (('plan' in existing()) && incoming().plan == existing().plan) || (incoming().plan in ['start', 'pro'] && hasValidStripeSessionProof(incoming())))
-        )
-      );
+      allow create: if isValidId(subscriptionId) && isValidSubscription(incoming()) && isAdmin();
+      allow update: if isValidId(subscriptionId) && isValidSubscription(incoming()) && isAdmin();
       allow delete: if isValidId(subscriptionId) && isAdmin();
     }
 
