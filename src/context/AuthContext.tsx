@@ -230,11 +230,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!serverStatus || !serverStatus.success) return null;
 
     const serverPlan = normalizeUserPlan(serverStatus.plan);
+    const hasAuthoritativeStripeRecord = Boolean(
+      serverStatus.source === 'stripe_api' ||
+      serverStatus.source === 'webhook' ||
+      serverStatus.stripeSubscriptionId
+    );
     // Align strictly with server-side subscriptionGuard: only active/trialing grant paid entitlement
     const isEntitled = Boolean(
       (serverStatus.isActive || serverStatus.status === 'active' || serverStatus.status === 'trialing') &&
       serverPlan !== 'free'
     );
+
+    // CRITICAL: When Stripe returns source === 'none' (no matching Stripe record — e.g. admin-granted
+    // Start/Pro/Founding 100 plan, manual Interac payment, restricted key missing read permission,
+    // or a different Stripe checkout email), do NOT overwrite a legitimate Firestore plan with 'free'.
+    if (!hasAuthoritativeStripeRecord && !isEntitled) {
+      return serverStatus;
+    }
+
     const resolvedPlan: UserPlan = isEntitled ? serverPlan : 'free';
 
     verifiedServerSubRef.current = {

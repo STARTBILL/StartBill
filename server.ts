@@ -86,16 +86,16 @@ function decodeFirestoreRestValue(val: any): any {
   return undefined;
 }
 
-async function fetchInvoiceViaUserToken(
-  invoiceId: string,
+async function fetchFirestoreDocViaUserToken(
+  collectionName: string,
+  documentId: string,
   bearerToken: string
 ): Promise<{ ok: true; data: Record<string, any> } | { ok: false; status: number; error: string }> {
   if (!firebaseProjectId) {
     return { ok: false, status: 503, error: 'Base de données non configurée sur le serveur.' };
   }
   const encodedDb = encodeURIComponent(firebaseDatabaseId || '(default)');
-  const encodedId = encodeURIComponent(invoiceId);
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodedDb}/documents/invoices/${encodedId}`;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseProjectId)}/databases/${encodedDb}/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(documentId)}`;
   try {
     const response = await fetch(url, {
       method: 'GET',
@@ -107,14 +107,14 @@ async function fetchInvoiceViaUserToken(
     });
 
     if (response.status === 404) {
-      return { ok: false, status: 404, error: 'Facture introuvable dans votre compte.' };
+      return { ok: false, status: 404, error: 'Document introuvable.' };
     }
     if (response.status === 403 || response.status === 401) {
-      return { ok: false, status: 403, error: 'Accès refusé à cette facture.' };
+      return { ok: false, status: 403, error: 'Accès refusé.' };
     }
     if (!response.ok) {
-      console.error('[Invoice Verify] Firestore REST returned status:', response.status);
-      return { ok: false, status: 503, error: 'Impossible de vérifier cette facture auprès de la base de données.' };
+      console.error(`[Firestore REST] ${collectionName} returned status:`, response.status);
+      return { ok: false, status: 503, error: 'Impossible de consulter la base de données.' };
     }
 
     const body = await response.json();
@@ -125,9 +125,22 @@ async function fetchInvoiceViaUserToken(
     }
     return { ok: true, data: decoded };
   } catch (err: any) {
-    console.error('[Invoice Verify] Firestore REST fetch failed:', err?.name || err?.code || 'unknown');
-    return { ok: false, status: 503, error: 'Délai dépassé lors de la vérification de la facture.' };
+    console.error(`[Firestore REST] ${collectionName} fetch failed:`, err?.name || err?.code || 'unknown');
+    return { ok: false, status: 503, error: 'Délai dépassé lors de la lecture de la base de données.' };
   }
+}
+
+async function fetchInvoiceViaUserToken(
+  invoiceId: string,
+  bearerToken: string
+): Promise<{ ok: true; data: Record<string, any> } | { ok: false; status: number; error: string }> {
+  const res = await fetchFirestoreDocViaUserToken('invoices', invoiceId, bearerToken);
+  if (res.ok === false) {
+    if (res.status === 404) return { ok: false, status: 404, error: 'Facture introuvable dans votre compte.' };
+    if (res.status === 403) return { ok: false, status: 403, error: 'Accès refusé à cette facture.' };
+    return { ok: false, status: res.status, error: 'Impossible de vérifier cette facture auprès de la base de données.' };
+  }
+  return res;
 }
 
 // -------------------------------------------------------------
@@ -459,15 +472,15 @@ function resolvePlanFromSubscription(subscription?: Stripe.Subscription | null):
     const interval = firstPrice.recurring?.interval;
     const currency = String(firstPrice.currency || 'cad').toLowerCase();
     if (currency === 'cad' || currency === 'usd') {
-      // Tarifs officiels CAD : Start 15$/mois (144$/an), Pro 30$/mois (288$/an)
-      if (interval === 'year' && amount >= 22000) return 'pro';
-      if (interval === 'month' && amount >= 2500) return 'pro';
+      // Tarifs officiels CAD : Start 15$/mois (144$/an), Pro 30$/mois (288$/an ; 24$/mois annuel)
+      if (interval === 'year' && amount >= 20000) return 'pro';
+      if (interval === 'month' && amount >= 2200) return 'pro';
     } else if (currency === 'xof') {
-      if (interval === 'year' && amount >= 22000) return 'pro';
-      if (interval === 'month' && amount >= 2500) return 'pro';
+      if (interval === 'year' && amount >= 20000) return 'pro';
+      if (interval === 'month' && amount >= 2200) return 'pro';
     } else if (currency === 'htg') {
-      if (interval === 'year' && amount >= 220000) return 'pro';
-      if (interval === 'month' && amount >= 25000) return 'pro';
+      if (interval === 'year' && amount >= 200000) return 'pro';
+      if (interval === 'month' && amount >= 22000) return 'pro';
     }
   }
 
@@ -641,9 +654,10 @@ async function syncSubscriptionToFirestoreSafe(params: {
 async function resolveAuthoritativeSubscription(
   userId: string,
   verifiedEmail?: string,
-  options?: { forceRefresh?: boolean }
+  options?: { forceRefresh?: boolean; bearerToken?: string }
 ): Promise<AuthoritativeSubscriptionRecord | null> {
   const forceRefresh = Boolean(options?.forceRefresh);
+  const bearerToken = options?.bearerToken;
   const cached = subscriptionsByUserId.get(userId);
   const cachedAgeMs = cached?.updatedAt ? (Date.now() - new Date(cached.updatedAt).getTime()) : Number.POSITIVE_INFINITY;
   const isCacheFresh = Number.isFinite(cachedAgeMs) && cachedAgeMs < 5 * 60_000;
@@ -660,51 +674,92 @@ async function resolveAuthoritativeSubscription(
     return cached;
   }
 
-  // 2. Indice non-autoritaire de customerId / sessionId depuis le cache mémoire (ne jamais faire confiance à Firestore comme preuve d'abonnement payant)
-  const dbCustomerId = cached?.stripeCustomerId || userToCustomerMap.get(userId);
-  const dbSessionId = cached?.lastVerifiedStripeSessionId;
+  // 2. Collecte des indices NON-autoritaires de stripeCustomerId (cache mémoire + lecture REST scope utilisateur)
+  //    Le statut et le forfait sont TOUJOURS re-vérifiés auprès de l'API Stripe ci-dessous.
+  const candidateCustomerIds = new Set<string>();
+  const hintCustomerId = cached?.stripeCustomerId || userToCustomerMap.get(userId);
+  if (hintCustomerId && /^cus_[a-zA-Z0-9_]+$/.test(hintCustomerId)) {
+    candidateCustomerIds.add(hintCustomerId);
+  }
+  let dbSessionId = cached?.lastVerifiedStripeSessionId;
 
-  // 3. Fallback autoritaire auprès de l'API Stripe (récupère le vrai abonnement actif + session Checkout si disponible)
+  if (bearerToken && candidateCustomerIds.size === 0) {
+    const [subDocRes, userDocRes] = await Promise.all([
+      fetchFirestoreDocViaUserToken('subscriptions', `sub_${userId}`, bearerToken),
+      fetchFirestoreDocViaUserToken('users', userId, bearerToken),
+    ]);
+    for (const res of [subDocRes, userDocRes]) {
+      if (res.ok) {
+        const cid = res.data?.stripeCustomerId;
+        if (typeof cid === 'string' && /^cus_[a-zA-Z0-9_]+$/.test(cid)) {
+          candidateCustomerIds.add(cid);
+        }
+        const sid = res.data?.lastVerifiedStripeSessionId;
+        if (!dbSessionId && typeof sid === 'string' && /^cs_(test|live)_[A-Za-z0-9_]{8,200}$/.test(sid)) {
+          dbSessionId = sid;
+        }
+      }
+    }
+  }
+
+  // 3. Résolution autoritaire auprès de l'API Stripe sur TOUS les clients Stripe correspondants
   if (stripe) {
     try {
-      let customerId = dbCustomerId;
-      if (!customerId && verifiedEmail) {
-        const matches = await stripe.customers.list({ email: verifiedEmail, limit: 10 });
-        const matched = matches.data.find(
-          (c) =>
-            !(c as unknown as Stripe.DeletedCustomer).deleted &&
-            (c.metadata?.userId === userId || !c.metadata?.userId)
-        );
-        if (matched) customerId = matched.id;
+      if (verifiedEmail) {
+        try {
+          const matches = await stripe.customers.list({ email: verifiedEmail, limit: 10 });
+          for (const c of matches.data) {
+            if (
+              !(c as unknown as Stripe.DeletedCustomer).deleted &&
+              (c.metadata?.userId === userId || !c.metadata?.userId)
+            ) {
+              candidateCustomerIds.add(c.id);
+            }
+          }
+        } catch (custErr: any) {
+          console.warn('[Stripe Server] customers.list warning:', custErr?.type || custErr?.code || 'unknown');
+        }
       }
 
-      if (customerId) {
-        customerToUserMap.set(customerId, userId);
-        userToCustomerMap.set(userId, customerId);
-        const subs = await stripe.subscriptions.list({
-          customer: customerId,
-          status: 'all',
-          limit: 10,
-        });
-        // Priorise un abonnement actif / en essai / past_due avant un abonnement annulé
+      if (candidateCustomerIds.size > 0) {
         const priority = ['active', 'trialing', 'past_due', 'unpaid', 'canceled', 'incomplete_expired'];
-        const bestSub = [...subs.data].sort(
-          (a, b) => priority.indexOf(a.status) - priority.indexOf(b.status)
-        )[0];
+        const planRank = (p: SubscriptionPlanId) => (p === 'pro' ? 2 : p === 'start' ? 1 : 0);
+        const collected: Array<{ customerId: string; sub: Stripe.Subscription; plan: SubscriptionPlanId; status: SubscriptionStatus }> = [];
 
-        if (bestSub) {
-          const mappedStatus = mapStripeSubscriptionStatus(bestSub.status);
-          const resolvedPlan = hasActiveSubscriptionStatus(mappedStatus)
-            ? resolvePlanFromSubscription(bestSub)
-            : 'free';
+        for (const cid of candidateCustomerIds) {
+          try {
+            const subs = await stripe.subscriptions.list({
+              customer: cid,
+              status: 'all',
+              limit: 10,
+            });
+            for (const sub of subs.data) {
+              const status = mapStripeSubscriptionStatus(sub.status);
+              const plan = hasActiveSubscriptionStatus(status) ? resolvePlanFromSubscription(sub) : 'free';
+              collected.push({ customerId: cid, sub, plan, status });
+            }
+          } catch (subErr: any) {
+            console.warn('[Stripe Server] subscriptions.list warning:', subErr?.type || subErr?.code || 'unknown');
+          }
+        }
 
-          // Récupère le dernier Checkout Session ID payé pour permettre au client de persister en Firestore
-          // en satisfaisant la règle hasValidStripeSessionProof() dans firestore.rules.
+        if (collected.length > 0) {
+          // Priorise le meilleur statut (active > trialing > ...), puis à statut égal le forfait le plus élevé (pro > start)
+          collected.sort((a, b) => {
+            const statusDiff = priority.indexOf(a.sub.status) - priority.indexOf(b.sub.status);
+            if (statusDiff !== 0) return statusDiff;
+            return planRank(b.plan) - planRank(a.plan);
+          });
+
+          const best = collected[0];
+          customerToUserMap.set(best.customerId, userId);
+          userToCustomerMap.set(userId, best.customerId);
+
           let recoveredSessionId = dbSessionId;
-          if (!recoveredSessionId && resolvedPlan !== 'free') {
+          if (!recoveredSessionId && best.plan !== 'free') {
             try {
               const sessions = await stripe.checkout.sessions.list({
-                customer: customerId,
+                customer: best.customerId,
                 limit: 5,
               });
               const paidSession = sessions.data.find(
@@ -712,7 +767,7 @@ async function resolveAuthoritativeSubscription(
                   s.mode === 'subscription' &&
                   s.status === 'complete' &&
                   (s.payment_status === 'paid' || s.payment_status === 'no_payment_required') &&
-                  (!s.subscription || (typeof s.subscription === 'string' ? s.subscription : s.subscription.id) === bestSub.id)
+                  (!s.subscription || (typeof s.subscription === 'string' ? s.subscription : s.subscription.id) === best.sub.id)
               );
               if (paidSession?.id && /^cs_(test|live)_[A-Za-z0-9_]{8,200}$/.test(paidSession.id)) {
                 recoveredSessionId = paidSession.id;
@@ -725,14 +780,14 @@ async function resolveAuthoritativeSubscription(
           const record: AuthoritativeSubscriptionRecord = {
             userId,
             userEmail: verifiedEmail,
-            plan: resolvedPlan,
-            status: mappedStatus,
-            stripeCustomerId: customerId,
-            stripeSubscriptionId: bestSub.id,
-            stripePriceId: extractPriceIdFromSubscription(bestSub),
-            planInterval: extractIntervalFromSubscription(bestSub),
-            currentPeriodEnd: extractCurrentPeriodEndIso(bestSub),
-            cancelAtPeriodEnd: Boolean(bestSub.cancel_at_period_end),
+            plan: best.plan,
+            status: best.status,
+            stripeCustomerId: best.customerId,
+            stripeSubscriptionId: best.sub.id,
+            stripePriceId: extractPriceIdFromSubscription(best.sub),
+            planInterval: extractIntervalFromSubscription(best.sub),
+            currentPeriodEnd: extractCurrentPeriodEndIso(best.sub),
+            cancelAtPeriodEnd: Boolean(best.sub.cancel_at_period_end),
             lastVerifiedStripeSessionId: recoveredSessionId,
             source: 'stripe_api',
             updatedAt: new Date().toISOString(),
@@ -742,7 +797,7 @@ async function resolveAuthoritativeSubscription(
         }
       }
     } catch (stripeErr: any) {
-      console.warn('[Stripe Server] Live subscription lookup skipped:', stripeErr?.message || stripeErr);
+      console.warn('[Stripe Server] Live subscription lookup skipped:', stripeErr?.type || stripeErr?.code || 'unknown');
     }
   }
 
@@ -951,7 +1006,7 @@ app.post(
           const activePlan = resolvePlanFromSubscription(subscription);
           const mappedStatus = mapStripeSubscriptionStatus(subscription.status);
           const effectivePlan: SubscriptionPlanId =
-            mappedStatus === 'active' || mappedStatus === 'trialing' || mappedStatus === 'past_due'
+            hasActiveSubscriptionStatus(mappedStatus)
               ? activePlan
               : 'free';
 
@@ -1959,7 +2014,9 @@ app.get('/api/stripe/subscription-status', stripeRateLimiter, requireFirebaseAut
     const uid = req.authUser!.uid;
     const email = (req.authUser!.email || '').toLowerCase();
     const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
-    const record = await resolveAuthoritativeSubscription(uid, email || undefined, { forceRefresh });
+    const authHeader = req.headers.authorization || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+    const record = await resolveAuthoritativeSubscription(uid, email || undefined, { forceRefresh, bearerToken });
     const status: SubscriptionStatus = record?.status || 'inactive';
     const isActive = hasActiveSubscriptionStatus(status);
     res.json({

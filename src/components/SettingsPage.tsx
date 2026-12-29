@@ -48,7 +48,7 @@ import { getStripeConfig, startStripeCheckout, openBillingPortal, StripeConfigRe
 import { getRegionalTaxConfig, saveRegionalTaxConfig, RegionalTaxConfig } from '../lib/regionalTaxes';
 import { LEGAL_COMPANY_INFO } from '../data/legalDocuments';
 import { FEATURE_FLAGS } from '../config/featureFlags';
-import { auth, saveUserCompaniesToFirestore } from '../lib/firebase';
+import { auth, saveUserCompaniesToFirestore, deleteCurrentUserAccountAndData } from '../lib/firebase';
 import { isSafeImageSrc } from '../lib/inputSecurity';
 import { validateAndPrepareImageAsset } from '../lib/fileSecurity';
 import { checkFeatureAccess, normalizeUserPlan, PLAN_LEVELS, UserPlan } from '../lib/planAccess';
@@ -288,6 +288,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   const [isBillingLoading, setIsBillingLoading] = useState(false);
   const [isSyncingPlan, setIsSyncingPlan] = useState(false);
+  const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
 
   useEffect(() => {
     getStripeConfig().then(setStripeConfig).catch(() => {});
@@ -2791,6 +2795,142 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
                 <span>Restauration Usine</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Danger Zone: Loi 25 Right to Erasure (Account & Data Deletion) */}
+          <div className="bg-white border border-rose-300 rounded-2xl p-5 shadow-2xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-xs font-bold text-rose-700 uppercase tracking-wider mb-1 flex items-center gap-1.5">
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Droit à l'effacement (Loi 25 &amp; LPRPDE)
+                </h3>
+                <p className="text-sm font-bold text-slate-900">
+                  Supprimer définitivement mon compte et mes données
+                </p>
+                <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                  Efface de manière irréversible votre profil, vos entreprises, clients, factures, dépenses et paiements enregistrés dans StartBill. Si vous avez un abonnement payant actif, pensez à le résilier d’abord dans le portail Stripe.
+                </p>
+              </div>
+
+              {isSuperAdmin ? (
+                <span className="text-[11px] font-bold text-slate-500 bg-slate-100 border border-slate-200 px-3 py-2 rounded-xl shrink-0">
+                  Compte propriétaire protégé
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteConfirmText('');
+                    setDeleteAccountError(null);
+                    setShowDeleteAccountModal(true);
+                  }}
+                  className="bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 text-xs font-extrabold py-2.5 px-4 rounded-xl transition cursor-pointer flex items-center gap-2 shrink-0 self-start sm:self-auto"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Supprimer mon compte</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal: Loi 25 Account Erasure */}
+      {showDeleteAccountModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-account-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600 shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 id="delete-account-title" className="text-sm font-black text-slate-900">
+                    Confirmer la suppression définitive
+                  </h2>
+                  <p className="text-[11px] text-slate-500">Action irréversible · Loi 25</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDeleteAccountModal(false)}
+                disabled={isDeletingAccount}
+                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg cursor-pointer"
+                aria-label="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Toutes vos données StartBill (factures, dépenses, clients, entreprises, paiements et profil) seront supprimées immédiatement. Pour votre conformité fiscale (ARC / Revenu Québec), pensez à télécharger une sauvegarde avant de continuer.
+            </p>
+
+            {activePlan !== 'free' && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 leading-relaxed">
+                <strong>Abonnement actif détecté :</strong> résiliez d’abord votre forfait depuis le portail de facturation Stripe afin d’éviter tout prélèvement ultérieur.
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label htmlFor="delete-confirm-input" className="block text-[11px] font-bold text-slate-700">
+                Tapez <span className="text-rose-700 font-black">SUPPRIMER</span> pour confirmer :
+              </label>
+              <input
+                id="delete-confirm-input"
+                type="text"
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder="SUPPRIMER"
+                disabled={isDeletingAccount}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500 focus:border-rose-500"
+                autoComplete="off"
+              />
+            </div>
+
+            {deleteAccountError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-800">
+                {deleteAccountError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowDeleteAccountModal(false)}
+                disabled={isDeletingAccount}
+                className="px-4 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingAccount || deleteConfirmText.trim().toUpperCase() !== 'SUPPRIMER'}
+                onClick={async () => {
+                  setIsDeletingAccount(true);
+                  setDeleteAccountError(null);
+                  const res = await deleteCurrentUserAccountAndData();
+                  setIsDeletingAccount(false);
+                  if (res.success) {
+                    setShowDeleteAccountModal(false);
+                    triggerToast('Votre compte et vos données ont été supprimés définitivement.');
+                    setScreen('landing');
+                  } else {
+                    setDeleteAccountError(res.error || 'Échec de la suppression du compte.');
+                  }
+                }}
+                className="px-4 py-2 text-xs font-black text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isDeletingAccount ? 'Suppression...' : 'Supprimer définitivement'}</span>
               </button>
             </div>
           </div>

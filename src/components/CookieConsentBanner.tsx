@@ -8,6 +8,8 @@ interface CookieConsentBannerProps {
 declare global {
   interface Window {
     gtag?: (...args: unknown[]) => void;
+    __loadStartBillGTM?: () => void;
+    __startbillGtmLoaded?: boolean;
   }
 }
 
@@ -20,6 +22,9 @@ function updateGtagConsent(analytics: boolean, functional: boolean) {
       ad_user_data: 'denied',
       ad_personalization: 'denied',
     });
+  }
+  if (analytics && typeof window !== 'undefined' && typeof window.__loadStartBillGTM === 'function') {
+    window.__loadStartBillGTM();
   }
 }
 

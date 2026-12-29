@@ -41,7 +41,7 @@ export const CANADIAN_PROVINCES = [
   { name: 'Colombie-Britannique', gst: 0.05, pst: 0.07, pstLabel: 'TVP (7%)', gstLabel: 'TPS (5%)', totalRate: 0.12 },
   { name: 'Manitoba', gst: 0.05, pst: 0.07, pstLabel: 'TVP/RST (7%)', gstLabel: 'TPS (5%)', totalRate: 0.12 },
   { name: 'Saskatchewan', gst: 0.05, pst: 0.06, pstLabel: 'TVP (6%)', gstLabel: 'TPS (5%)', totalRate: 0.11 },
-  { name: 'Nouvelle-Écosse', gst: 0, pst: 0.15, pstLabel: 'TVH (15%)', gstLabel: '', totalRate: 0.15 },
+  { name: 'Nouvelle-Écosse', gst: 0, pst: 0.14, pstLabel: 'TVH (14%)', gstLabel: '', totalRate: 0.14 },
   { name: 'Nouveau-Brunswick', gst: 0, pst: 0.15, pstLabel: 'TVH (15%)', gstLabel: '', totalRate: 0.15 },
   { name: 'Terre-Neuve-et-Labrador', gst: 0, pst: 0.15, pstLabel: 'TVH (15%)', gstLabel: '', totalRate: 0.15 },
   { name: 'Île-du-Prince-Édouard', gst: 0, pst: 0.15, pstLabel: 'TVH (15%)', gstLabel: '', totalRate: 0.15 },

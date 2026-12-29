@@ -11,6 +11,7 @@ import {
   limit,
   onSnapshot
 } from 'firebase/firestore';
+import { deleteUser } from 'firebase/auth';
 import { auth, db, storage, googleProvider } from '../firebase/config';
 import { Invoice, Expense, Client, CompanyProfile } from '../types';
 
@@ -452,5 +453,125 @@ export async function resetFirestoreData(userId?: string): Promise<void> {
     await batch3.commit();
   } catch (error) {
     console.error('Error resetting firestore data:', error);
+  }
+}
+// Helper to delete documents in safe Firestore batches (<= 400 per commit)
+async function deleteQueryInBatches(colName: string, field: string, uid: string): Promise<void> {
+  try {
+    let keepDeleting = true;
+    while (keepDeleting) {
+      const snap = await getDocs(query(collection(db, colName), where(field, '==', uid), limit(350)));
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      snap.forEach((docSnap) => batch.delete(docSnap.ref));
+      await batch.commit();
+      if (snap.size < 350) keepDeleting = false;
+    }
+  } catch (err) {
+    console.warn(`[Erasure] Skipped collection ${colName}:`, err);
+  }
+}
+
+export interface DeleteAccountResult {
+  success: boolean;
+  requiresRecentLogin?: boolean;
+  error?: string;
+}
+
+/**
+ * Loi 25 / PIPEDA Right to Erasure:
+ * Permanently deletes the signed-in user's owned Firestore data and Firebase Auth account.
+ * Verifies recent authentication before deleting data so no orphaned Auth account remains.
+ */
+export async function deleteCurrentUserAccountAndData(): Promise<DeleteAccountResult> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.isAnonymous) {
+    return { success: false, error: 'Aucun compte connecté à supprimer.' };
+  }
+
+  // Enforce recent sign-in (Firebase requires recent login for deleteUser) BEFORE wiping data
+  const lastSignInMs = currentUser.metadata?.lastSignInTime
+    ? new Date(currentUser.metadata.lastSignInTime).getTime()
+    : 0;
+  if (!lastSignInMs || Date.now() - lastSignInMs > 5 * 60_000) {
+    return {
+      success: false,
+      requiresRecentLogin: true,
+      error: 'Par mesure de sécurité, veuillez vous déconnecter puis vous reconnecter avant de supprimer définitivement votre compte (connexion récente de moins de 5 minutes requise).',
+    };
+  }
+
+  const uid = currentUser.uid;
+
+  try {
+    // 1. Delete business subcollections (financialSnapshots) and business docs
+    try {
+      const bizSnap = await getDocs(query(collection(db, 'businesses'), where('ownerRef', '==', uid), limit(100)));
+      for (const bizDoc of bizSnap.docs) {
+        const snapCol = collection(db, 'businesses', bizDoc.id, 'financialSnapshots');
+        const subSnap = await getDocs(query(snapCol, limit(350)));
+        if (!subSnap.empty) {
+          const subBatch = writeBatch(db);
+          subSnap.forEach((d) => subBatch.delete(d.ref));
+          await subBatch.commit();
+        }
+        await deleteDoc(bizDoc.ref);
+      }
+    } catch (err) {
+      console.warn('[Erasure] Skipped businesses cleanup:', err);
+    }
+
+    // 2. Delete all user-owned top-level collections
+    await deleteQueryInBatches('invoices', 'userId', uid);
+    await deleteQueryInBatches('expenses', 'userId', uid);
+    await deleteQueryInBatches('clients', 'userId', uid);
+    await deleteQueryInBatches('payments', 'userId', uid);
+    await deleteQueryInBatches('financial_obligations', 'userId', uid);
+    await deleteQueryInBatches('financial_health_snapshots', 'userId', uid);
+    await deleteQueryInBatches('financial_alerts', 'userId', uid);
+    await deleteQueryInBatches('alerts', 'userId', uid);
+
+    // 3. Delete user profile document
+    try {
+      await deleteDoc(doc(db, 'users', uid));
+    } catch (err) {
+      console.warn('[Erasure] Skipped user profile delete:', err);
+    }
+
+    // 4. Delete Firebase Auth account
+    await deleteUser(currentUser);
+
+    // 5. Clear local device cache
+    try {
+      localStorage.removeItem(`startbill_sub_cache_${uid}`);
+      localStorage.removeItem('startbill_active_user');
+      localStorage.removeItem('startbill_user_plan');
+      localStorage.removeItem('startbill_is_pro');
+      localStorage.removeItem('company_name');
+      localStorage.removeItem('company_owner');
+      localStorage.removeItem('company_ne');
+      localStorage.removeItem('company_address');
+      localStorage.removeItem('company_phone');
+      localStorage.removeItem('company_logo');
+      localStorage.removeItem('company_signature');
+      localStorage.removeItem('sb_company_email');
+      localStorage.removeItem('sb_tax_tps');
+      localStorage.removeItem('sb_tax_tvq');
+    } catch {}
+
+    return { success: true };
+  } catch (err: any) {
+    if (err?.code === 'auth/requires-recent-login') {
+      return {
+        success: false,
+        requiresRecentLogin: true,
+        error: 'Par mesure de sécurité, veuillez vous déconnecter puis vous reconnecter avant de supprimer votre compte.',
+      };
+    }
+    console.error('[Erasure] Failed to delete user account:', err?.code || err);
+    return {
+      success: false,
+      error: 'Impossible de finaliser la suppression pour le moment. Réessayez ou contactez contact.startbill@gmail.com.',
+    };
   }
 }

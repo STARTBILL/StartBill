@@ -228,25 +228,25 @@ export default function ReportsPage({
       result.push({
         month: monthLabel,
         year,
-        rev: rev > 0 ? rev : (i === 0 ? totalCollected * 0.35 : (totalCollected * (0.15 + (5 - i) * 0.05))),
-        exp: exp > 0 ? exp : (i === 0 ? totalExpenses * 0.35 : (totalExpenses * (0.15 + (5 - i) * 0.04))),
-        profit: profit !== 0 ? profit : ((totalCollected - totalExpenses) * 0.2)
+        rev,
+        exp,
+        profit
       });
     }
 
-    // Determine max value for chart scaling
+    // Determine max value for chart scaling (avoid divide-by-zero when no data exists)
     const maxVal = Math.max(
       ...result.map(r => Math.max(r.rev, r.exp, Math.abs(r.profit))),
-      1000
+      1
     );
 
     return result.map(r => ({
       ...r,
-      revPct: Math.min(100, Math.max(10, Math.round((r.rev / maxVal) * 100))),
-      expPct: Math.min(100, Math.max(10, Math.round((r.exp / maxVal) * 100))),
-      profitPct: Math.min(100, Math.max(5, Math.round((Math.max(0, r.profit) / maxVal) * 100)))
+      revPct: r.rev > 0 ? Math.min(100, Math.max(4, Math.round((r.rev / maxVal) * 100))) : 0,
+      expPct: r.exp > 0 ? Math.min(100, Math.max(4, Math.round((r.exp / maxVal) * 100))) : 0,
+      profitPct: r.profit > 0 ? Math.min(100, Math.max(4, Math.round((r.profit / maxVal) * 100))) : 0
     }));
-  }, [invoices, expenses, totalCollected, totalExpenses]);
+  }, [invoices, expenses]);
 
   // Expenses by Category
   const categoryBreakdown = useMemo(() => {

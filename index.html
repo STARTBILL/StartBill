@@ -52,6 +52,14 @@
         security_storage: 'granted',
         wait_for_update: 500
       });
+      window.__loadStartBillGTM = function() {
+        if (window.__startbillGtmLoaded) return;
+        window.__startbillGtmLoaded = true;
+        var s = document.createElement('script');
+        s.async = true;
+        s.src = 'https://www.googletagmanager.com/gtm.js?id=GTM-W3GX73QB';
+        document.head.appendChild(s);
+      };
       try {
         var savedConsent = JSON.parse(localStorage.getItem('startbill_cookie_consent') || 'null');
         if (savedConsent && typeof savedConsent === 'object') {
@@ -59,11 +67,13 @@
             analytics_storage: savedConsent.analytics ? 'granted' : 'denied',
             functionality_storage: savedConsent.functional ? 'granted' : 'denied'
           });
+          if (savedConsent.analytics === true) {
+            window.__loadStartBillGTM();
+          }
         }
       } catch (e) {}
       gtag('js', new Date());
     </script>
-    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-W3GX73QB"></script>
 
     <!-- Structured Data (JSON-LD) -->
     <script type="application/ld+json">
