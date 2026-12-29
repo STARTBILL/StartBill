@@ -8,7 +8,6 @@ import {
   ArrowRight,
   ChevronLeft,
   CheckCircle2,
-  Mail,
   User,
   Building2,
   Zap,
@@ -20,8 +19,8 @@ import { REGIONS } from '../data/regions';
 import { useAuth } from '../context/AuthContext';
 import { isSuperAdminEmail } from '../lib/authSecurity';
 import { StartBillLogo } from './common/StartBillLogo';
-import { sendPasswordResetEmail } from 'firebase/auth';
-import { auth } from '../lib/firebase';
+import PasswordResetPanel from './auth/PasswordResetPanel';
+import { clearPasswordResetUrlParams, extractPasswordResetParams } from '../lib/passwordReset';
 import { FEATURE_FLAGS, isRegionEnabled, resolveActiveRegion } from '../config/featureFlags';
 
 interface LoginPageProps {
@@ -38,8 +37,20 @@ export default function LoginPage({
   const { region: activeRegion, setRegion: setActiveRegion } = useRegional();
   const { loginWithEmail, registerWithEmail, user: authUser, firebaseUser, signOutUser } = useAuth();
 
+  const [initialResetParams] = useState(() => extractPasswordResetParams());
+  const [activeResetCode, setActiveResetCode] = useState(initialResetParams.oobCode);
+  const [isResetMode, setIsResetMode] = useState(
+    initialResetParams.isPasswordResetRoute && !initialResetParams.resetCompletedExternally
+  );
+  const [resetReturnedSuccess, setResetReturnedSuccess] = useState(
+    initialResetParams.resetCompletedExternally
+  );
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>(
+    initialResetParams.resetCompletedExternally ? 'login' : 'signup'
+  );
+
   // If user is already authenticated (e.g. page refreshed while logged in),
-  // redirect them immediately instead of staying stuck on the login page!
+  // redirect them immediately — unless they are actively completing a password reset.
   const effectiveUser = authUser || currentUser;
   const isAlreadyLoggedIn = Boolean(
     (authUser && !authUser.isAnonymous) || 
@@ -48,7 +59,7 @@ export default function LoginPage({
   );
 
   React.useEffect(() => {
-    if (isAlreadyLoggedIn) {
+    if (isAlreadyLoggedIn && !isResetMode && !activeResetCode) {
       const email = authUser?.email || currentUser?.email || firebaseUser?.email || '';
       const isSuper = Boolean(authUser?.isSuperAdmin || isSuperAdminEmail(email));
       const targetScreen = isSuper ? 'admin' : 'dashboard';
@@ -57,16 +68,21 @@ export default function LoginPage({
       }, 300);
       return () => clearTimeout(timer);
     }
-  }, [isAlreadyLoggedIn, authUser, currentUser, firebaseUser, setScreen]);
+  }, [isAlreadyLoggedIn, isResetMode, activeResetCode, authUser, currentUser, firebaseUser, setScreen]);
 
-  const [authMode, setAuthMode] = useState<'login' | 'signup'>('signup');
+  // Clean ?reset=success after displaying confirmation banner on login tab
+  React.useEffect(() => {
+    if (initialResetParams.resetCompletedExternally) {
+      clearPasswordResetUrlParams('login');
+    }
+  }, [initialResetParams.resetCompletedExternally]);
 
   // Form states
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [signupRegion, setSignupRegion] = useState<'canada' | 'afrique' | 'haiti'>(() => resolveActiveRegion(activeRegion));
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialResetParams.prefillEmail);
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -76,22 +92,10 @@ export default function LoginPage({
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-  const [isResetMode, setIsResetMode] = useState(false);
-  const [resetEmail, setResetEmail] = useState('');
-  const [resetSuccessMessage, setResetSuccessMessage] = useState('');
-  const [isResetLoading, setIsResetLoading] = useState(false);
-  const [resetCooldownSec, setResetCooldownSec] = useState(0);
+  const [resetEmail, setResetEmail] = useState(initialResetParams.prefillEmail);
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockoutUntil, setLockoutUntil] = useState<number>(0);
   const [lockoutRemainingSec, setLockoutRemainingSec] = useState<number>(0);
-
-  React.useEffect(() => {
-    if (resetCooldownSec <= 0) return;
-    const timer = setInterval(() => {
-      setResetCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [resetCooldownSec]);
 
   React.useEffect(() => {
     if (!lockoutUntil || lockoutUntil <= Date.now()) {
@@ -107,46 +111,32 @@ export default function LoginPage({
     return () => clearInterval(interval);
   }, [lockoutUntil]);
 
-  const handlePasswordReset = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleReturnFromReset = (prefillEmail?: string) => {
+    clearPasswordResetUrlParams('login');
+    setActiveResetCode('');
+    setIsResetMode(false);
+    setAuthMode('login');
     setErrorMessage('');
-    setResetSuccessMessage('');
-
-    const targetEmail = (resetEmail || email).trim().toLowerCase();
-    if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
-      setErrorMessage('Veuillez entrer une adresse courriel valide.');
-      return;
+    setPassword('');
+    if (prefillEmail && prefillEmail.trim()) {
+      setEmail(prefillEmail.trim());
     }
+  };
 
-    if (resetCooldownSec > 0) return;
+  const handleClearOobCodeToRequest = () => {
+    clearPasswordResetUrlParams('login');
+    setActiveResetCode('');
+    setIsResetMode(true);
+    setErrorMessage('');
+  };
 
-    setIsResetLoading(true);
-    try {
-      await sendPasswordResetEmail(auth, targetEmail);
-      setResetSuccessMessage(
-        'Si un compte est associé à cette adresse, un lien de réinitialisation vient d’être envoyé. Vérifiez votre boîte de réception ainsi que vos courriels indésirables.'
-      );
-      setResetCooldownSec(30);
-    } catch (err: any) {
-      const code = err?.code || '';
-      if (code === 'auth/user-not-found') {
-        // Generic message to prevent account enumeration
-        setResetSuccessMessage(
-          'Si un compte est associé à cette adresse, un lien de réinitialisation vient d’être envoyé. Vérifiez votre boîte de réception ainsi que vos courriels indésirables.'
-        );
-        setResetCooldownSec(30);
-      } else if (code === 'auth/invalid-email') {
-        setErrorMessage('Adresse courriel invalide. Veuillez vérifier votre saisie.');
-      } else if (code === 'auth/too-many-requests') {
-        setErrorMessage('Trop de tentatives. Veuillez patienter quelques minutes avant de réessayer.');
-      } else if (code === 'auth/network-request-failed') {
-        setErrorMessage('Problème de connexion réseau. Vérifiez votre accès Internet et réessayez.');
-      } else {
-        setErrorMessage('Impossible d’envoyer le lien de réinitialisation pour le moment. Veuillez réessayer.');
-      }
-    } finally {
-      setIsResetLoading(false);
+  const handlePasswordUpdatedSuccess = (updatedEmail: string) => {
+    clearPasswordResetUrlParams('login');
+    if (updatedEmail) {
+      setEmail(updatedEmail);
     }
+    setResetReturnedSuccess(true);
+    triggerToast('Mot de passe mis à jour avec succès.');
   };
 
   const regionDemonym = 
@@ -386,64 +376,80 @@ export default function LoginPage({
                 <strong>{REGIONS[activeRegion].name}</strong>
               </div>
               <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
-                {authMode === 'signup' ? 'Créer votre compte' : 'Connexion à votre compte'}
+                {activeResetCode
+                  ? 'Définir un nouveau mot de passe'
+                  : isResetMode
+                    ? 'Réinitialiser votre mot de passe'
+                    : authMode === 'signup'
+                      ? 'Créer votre compte'
+                      : 'Connexion à votre compte'}
               </h1>
               <p className="text-xs text-slate-500 font-medium">
-                Rejoignez les entrepreneurs {regionDemonym} qui ont choisi la simplicité avec StartBill.
+                {activeResetCode
+                  ? 'Choisissez un nouveau mot de passe robuste pour sécuriser votre accès StartBill.'
+                  : isResetMode
+                    ? 'Recevez un lien sécurisé par courriel pour retrouver l’accès à votre compte.'
+                    : `Rejoignez les entrepreneurs ${regionDemonym} qui ont choisi la simplicité avec StartBill.`}
               </p>
             </div>
 
             {/* Error Message */}
-            {errorMessage && (
-              <div className="mb-4 p-3.5 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-700 flex items-start gap-2.5">
+            {errorMessage && !isResetMode && !activeResetCode && (
+              <div role="alert" className="mb-4 p-3.5 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-700 flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" strokeWidth={1.75} />
                 <div className="flex-1 leading-relaxed font-medium">{errorMessage}</div>
               </div>
             )}
 
-            {resetSuccessMessage && (
-              <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-start gap-2 text-xs text-emerald-800 animate-in fade-in">
+            {/* Banner when returning after a completed password reset */}
+            {resetReturnedSuccess && !isResetMode && !activeResetCode && (
+              <div aria-live="polite" className="mb-4 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-start gap-2.5 text-xs text-emerald-800">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" strokeWidth={1.75} />
-                <div className="flex-1 leading-relaxed font-medium">{resetSuccessMessage}</div>
+                <div className="flex-1 leading-relaxed font-medium">
+                  Votre mot de passe a été mis à jour. Vous pouvez maintenant vous connecter avec votre nouveau mot de passe.
+                </div>
               </div>
             )}
 
-            {/* Mode Switcher Tabs */}
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-4">
-              <div className="flex gap-4">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('signup');
-                    setIsResetMode(false);
-                    setErrorMessage('');
-                    setResetSuccessMessage('');
-                  }}
-                  className={`text-xs font-black transition cursor-pointer pb-1 border-b-2 ${
-                    authMode === 'signup' && !isResetMode ? 'text-blue-600 border-blue-600' : 'text-slate-400 border-transparent hover:text-slate-600'
-                  }`}
-                >
-                  Créer un compte
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('login');
-                    setIsResetMode(false);
-                    setErrorMessage('');
-                    setResetSuccessMessage('');
-                  }}
-                  className={`text-xs font-black transition cursor-pointer pb-1 border-b-2 ${
-                    authMode === 'login' && !isResetMode ? 'text-blue-600 border-blue-600' : 'text-slate-400 border-transparent hover:text-slate-600'
-                  }`}
-                >
-                  Se connecter
-                </button>
+            {/* Mode Switcher Tabs (hidden during verified oobCode reset flow) */}
+            {!activeResetCode && (
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-4">
+                <div className="flex gap-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearPasswordResetUrlParams('login');
+                      setAuthMode('signup');
+                      setIsResetMode(false);
+                      setErrorMessage('');
+                      setResetReturnedSuccess(false);
+                    }}
+                    className={`text-xs font-black transition cursor-pointer pb-1 border-b-2 ${
+                      authMode === 'signup' && !isResetMode ? 'text-blue-600 border-blue-600' : 'text-slate-400 border-transparent hover:text-slate-600'
+                    }`}
+                  >
+                    Créer un compte
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearPasswordResetUrlParams('login');
+                      setAuthMode('login');
+                      setIsResetMode(false);
+                      setErrorMessage('');
+                    }}
+                    className={`text-xs font-black transition cursor-pointer pb-1 border-b-2 ${
+                      authMode === 'login' && !isResetMode ? 'text-blue-600 border-blue-600' : 'text-slate-400 border-transparent hover:text-slate-600'
+                    }`}
+                  >
+                    Se connecter
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Active Session Notification if already logged in */}
-            {isAlreadyLoggedIn && (
+            {isAlreadyLoggedIn && !activeResetCode && !isResetMode && (
               <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-xs animate-in fade-in">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
@@ -478,59 +484,14 @@ export default function LoginPage({
             )}
 
             {/* Form or Password Reset View */}
-            {isResetMode ? (
-              <form onSubmit={handlePasswordReset} className="space-y-4">
-                <div className="p-3 bg-blue-50/70 border border-blue-100 rounded-xl text-xs text-slate-700 leading-relaxed">
-                  Entrez l’adresse courriel associée à votre compte StartBill. Nous vous enverrons un lien sécurisé pour choisir un nouveau mot de passe.
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[10px] font-extrabold uppercase text-slate-800 tracking-wider block">
-                    ADRESSE COURRIEL
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="email"
-                      required
-                      value={resetEmail}
-                      onChange={(e) => setResetEmail(e.target.value)}
-                      placeholder="nom@entreprise.com"
-                      className="w-full h-10 bg-white border border-slate-200 focus:border-blue-600 rounded-xl pl-9 pr-3 text-xs text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isResetLoading || resetCooldownSec > 0}
-                  className="w-full h-11 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white font-bold rounded-xl shadow-md shadow-blue-500/20 transition flex items-center justify-center gap-2 cursor-pointer text-xs"
-                >
-                  {isResetLoading ? (
-                    <span className="inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  ) : resetCooldownSec > 0 ? (
-                    <span>Renvoyer dans ({resetCooldownSec}s)</span>
-                  ) : (
-                    <>
-                      <span>Envoyer le lien de réinitialisation</span>
-                      <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsResetMode(false);
-                    setErrorMessage('');
-                    setResetSuccessMessage('');
-                  }}
-                  className="w-full py-2 text-xs font-bold text-slate-600 hover:text-blue-600 flex items-center justify-center gap-1 transition cursor-pointer"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  <span>Retour à la connexion</span>
-                </button>
-              </form>
+            {isResetMode || activeResetCode ? (
+              <PasswordResetPanel
+                initialEmail={resetEmail || email}
+                oobCode={activeResetCode}
+                onBackToLogin={handleReturnFromReset}
+                onClearOobCode={handleClearOobCodeToRequest}
+                onPasswordUpdated={handlePasswordUpdatedSuccess}
+              />
             ) : (
             <form onSubmit={handleSubmit} className="space-y-3.5">
               
@@ -673,11 +634,13 @@ export default function LoginPage({
               )}
 
               <div className="space-y-1">
-                <label className="text-[10px] font-extrabold uppercase text-slate-800 tracking-wider block">
+                <label htmlFor="auth-email" className="text-[10px] font-extrabold uppercase text-slate-800 tracking-wider block">
                   ADRESSE COURRIEL
                 </label>
                 <input
+                  id="auth-email"
                   type="email"
+                  autoComplete="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -703,7 +666,7 @@ export default function LoginPage({
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
-                  <label className="text-[10px] font-extrabold uppercase text-slate-800 tracking-wider block">
+                  <label htmlFor="auth-password" className="text-[10px] font-extrabold uppercase text-slate-800 tracking-wider block">
                     MOT DE PASSE
                   </label>
                   {authMode === 'signup' ? (
@@ -716,7 +679,7 @@ export default function LoginPage({
                       onClick={() => {
                         setResetEmail(email.trim());
                         setErrorMessage('');
-                        setResetSuccessMessage('');
+                        setResetReturnedSuccess(false);
                         setIsResetMode(true);
                       }}
                       className="text-[11px] font-bold text-blue-600 hover:text-blue-700 hover:underline transition cursor-pointer"
@@ -727,7 +690,9 @@ export default function LoginPage({
                 </div>
                 <div className="relative">
                   <input
+                    id="auth-password"
                     type={showPassword ? 'text' : 'password'}
+                    autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -737,7 +702,8 @@ export default function LoginPage({
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                    aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="w-3.5 h-3.5" strokeWidth={1.75} /> : <Eye className="w-3.5 h-3.5" strokeWidth={1.75} />}
                   </button>

@@ -25,6 +25,7 @@ import { RegionalProvider } from './context/RegionalContext';
 import { AuthProvider } from './context/AuthContext';
 import { auth, db } from './firebase/config';
 import { DEFAULT_ACTIVE_REGION, resolveActiveRegion } from './config/featureFlags';
+import { extractPasswordResetParams, RESET_PATHNAME } from './lib/passwordReset';
 
 const CACHE_KEY_PREFIX = 'startbill_cache_v2';
 
@@ -128,6 +129,8 @@ export default function App() {
   // Active Screen ID with persistence across page refresh
   const [currentScreen, setCurrentScreen] = useState<ScreenId>(() => {
     try {
+      const resetParams = extractPasswordResetParams();
+      if (resetParams.isPasswordResetRoute) return 'login';
       const subRoute = extractSubscriptionRouteFromPath();
       if (subRoute) return subRoute;
       if (extractDeepLinkedInvoiceId()) return 'invoice_detail';
@@ -144,12 +147,17 @@ export default function App() {
     try {
       localStorage.setItem('startbill_active_screen', screen);
       const currentPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-      if (
-        (currentPath === '/abonnement/succes' || currentPath === '/abonnement/annule' || currentPath === '/abonnement') &&
+      const isSpecialPath =
+        (currentPath === '/abonnement/succes' ||
+          currentPath === '/abonnement/annule' ||
+          currentPath === '/abonnement') &&
         screen !== 'subscription_success' &&
         screen !== 'subscription_cancel' &&
-        screen !== 'pricing'
-      ) {
+        screen !== 'pricing';
+      const isResetPath =
+        (currentPath === RESET_PATHNAME || currentPath === '/reset-password') &&
+        screen !== 'login';
+      if (isSpecialPath || isResetPath) {
         window.history.replaceState({}, '', `/#${screen}`);
       } else {
         window.location.hash = screen;
