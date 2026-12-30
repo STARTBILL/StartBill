@@ -56,7 +56,7 @@ async function configureDomainInDatabase() {
       'startbill-dev.firebaseapp.com',
       'localhost',
     ],
-    supportEmail: 'contact.startbill@gmail.com',
+    supportEmail: 'support@startbill.ca',
     updatedAt: now,
   };
 

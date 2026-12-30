@@ -214,7 +214,7 @@ export const DEFAULT_TEAM_MEMBERS: CompanyTeamMember[] = [
   {
     id: 'tm-1',
     name: 'Ferline ZOGNI',
-    email: 'contact.startbill@gmail.com',
+    email: 'contact@startbill.ca',
     role: 'SUPER_ADMIN',
     status: 'active',
     addedDate: '2026-01-10',

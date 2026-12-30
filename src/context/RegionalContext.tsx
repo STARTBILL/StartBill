@@ -104,6 +104,7 @@ export const RegionalProvider: React.FC<{
     // Vérification de sécurité : un utilisateur standard ne peut pas changer sa région d'inscription
     if (user && !user.isAnonymous) {
       const isSuper = user.email && (
+        user.email.toLowerCase() === 'contact@startbill.ca' ||
         user.email.toLowerCase() === 'contact.startbill@gmail.com' ||
         user.email.toLowerCase() === 'admin.canada@startbill.com'
       );
@@ -119,6 +120,7 @@ export const RegionalProvider: React.FC<{
     try {
       if (user) {
         const isSuper = user.email && (
+          user.email.toLowerCase() === 'contact@startbill.ca' ||
           user.email.toLowerCase() === 'contact.startbill@gmail.com' ||
           user.email.toLowerCase() === 'admin.canada@startbill.com'
         );

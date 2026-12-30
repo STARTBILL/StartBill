@@ -6,11 +6,13 @@
  * can access administrative capabilities, manage users, subscriptions and system data.
  */
 
-export const SUPER_ADMIN_EMAIL = 'contact.startbill@gmail.com';
+export const SUPER_ADMIN_EMAIL = 'contact@startbill.ca';
+export const LEGACY_ADMIN_EMAIL = 'contact.startbill@gmail.com';
 export const CANADA_ADMIN_EMAIL = 'admin.canada@startbill.com';
 
 export const ADMIN_EMAILS: readonly string[] = [
   SUPER_ADMIN_EMAIL.toLowerCase(),
+  LEGACY_ADMIN_EMAIL.toLowerCase(),
   CANADA_ADMIN_EMAIL.toLowerCase(),
 ];
 

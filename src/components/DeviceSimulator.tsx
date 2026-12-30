@@ -2217,7 +2217,7 @@ export default function DeviceSimulator({
                 <div className="text-[10px] text-slate-500 space-y-0.5 max-w-sm leading-snug">
                   <p className="font-bold text-slate-700">Conditions de paiement :</p>
                   <p>Payable sous 30 jours à réception de la facture.</p>
-                  <p>Veuillez effectuer votre paiement par virement de fonds électronique Interac à <strong>contact.startbill@gmail.com</strong> en indiquant le numéro de facture <strong>{stripEmojis(selectedInvoice.id)}</strong>.</p>
+                  <p>Veuillez effectuer votre paiement par virement de fonds électronique Interac à <strong>contact@startbill.ca</strong> en indiquant le numéro de facture <strong>{stripEmojis(selectedInvoice.id)}</strong>.</p>
                 </div>
 
                 <div className="w-full sm:w-64 space-y-1 text-xs">
@@ -3852,7 +3852,7 @@ export default function DeviceSimulator({
                       Accès Administrateur Refusé
                     </h2>
                     <p className="text-xs text-slate-300 leading-relaxed">
-                      Cette section est protégée par le contrôle d'accès basé sur les rôles (RBAC). Seul l'administrateur principal (<strong className="text-white">contact.startbill@gmail.com</strong>) ou un utilisateur avec le rôle <strong className="text-emerald-400">admin</strong> est autorisé à accéder au panneau d'administration.
+                      Cette section est protégée par le contrôle d'accès basé sur les rôles (RBAC). Seul l'administrateur principal (<strong className="text-white">contact@startbill.ca</strong>) ou un utilisateur avec le rôle <strong className="text-emerald-400">admin</strong> est autorisé à accéder au panneau d'administration.
                     </p>
                   </div>
 

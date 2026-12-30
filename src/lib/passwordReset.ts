@@ -216,7 +216,7 @@ function mapResetRequestError(
     return {
       ok: false,
       normalizedEmail,
-      error: 'Ce compte a été désactivé. Contactez notre support à contact.startbill@gmail.com.',
+      error: 'Ce compte a été désactivé. Contactez notre support à support@startbill.ca.',
     };
   }
   if (code === 'auth/network-request-failed') {
@@ -272,7 +272,7 @@ export async function verifyResetCode(
       return {
         ok: false,
         expired: false,
-        error: 'Ce compte a été désactivé. Contactez notre support à contact.startbill@gmail.com.',
+        error: 'Ce compte a été désactivé. Contactez notre support à support@startbill.ca.',
       };
     }
     if (code === 'auth/network-request-failed') {

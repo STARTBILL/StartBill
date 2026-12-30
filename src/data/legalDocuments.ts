@@ -29,7 +29,7 @@ export const LEGAL_COMPANY_INFO = {
   legalForm: 'Société constituée sous le régime fédéral canadien',
   federalNumber: '1001795209',
   headquarters: '6-2160 Highway 7, suite 653 Vaughan, ON, Canada - L4K1W6',
-  email: 'contact.startbill@gmail.com',
+  email: 'contact@startbill.ca',
   dpoName: 'Ferline GOUEFACK ZOGNI',
   dpoRole: 'Responsable de la protection des renseignements personnels (DPO)',
   website: 'STARTBILL.ca',
@@ -56,7 +56,7 @@ export const LEGAL_DOCUMENTS: LegalDocument[] = [
           'STARTBILL INC. (« STARTBILL », « nous ») développe une solution numérique de facturation et d’organisation administrative et financière destinée notamment aux travailleurs autonomes et aux petites entreprises.',
           'La présente politique explique comment nous traitons les renseignements personnels dans le cadre du site Web, des demandes de contact, du programme pilote et, lorsqu’ils sont disponibles, des services applicatifs STARTBILL.',
           'Responsable de la protection des renseignements personnels : Ferline GOUEFACK ZOGNI.',
-          'Contact : contact.startbill@gmail.com.',
+          'Contact : contact@startbill.ca.',
           'Adresse de correspondance de l’entreprise : 6-2160 Highway 7, suite 653, Vaughan, ON, Canada - L4K1W6.'
         ]
       },
@@ -125,7 +125,7 @@ export const LEGAL_DOCUMENTS: LegalDocument[] = [
           '• Droit à la limitation du traitement et droit d’opposition;',
           '• Droit à la portabilité des données dans un format technologique structuré et couramment utilisé (JSON / CSV);',
           '• Droit de retirer votre consentement à tout moment.',
-          'Pour exercer l’un de ces droits, adressez votre demande à notre DPO : contact.startbill@gmail.com. Une vérification d’identité pourra être requise pour protéger vos données.'
+          'Pour exercer l’un de ces droits, adressez votre demande à notre DPO : contact@startbill.ca. Une vérification d’identité pourra être requise pour protéger vos données.'
         ]
       },
       {
@@ -165,7 +165,7 @@ export const LEGAL_DOCUMENTS: LegalDocument[] = [
         title: '15. Nous joindre',
         content: [
           'Pour toute question, demande d’accès, de rectification ou plainte concernant vos renseignements personnels :',
-          'Courriel officiel DPO : contact.startbill@gmail.com',
+          'Courriel officiel DPO : contact@startbill.ca',
           'Responsable : Ferline GOUEFACK ZOGNI',
           'Adresse postale : STARTBILL INC., 6-2160 Highway 7, suite 653, Vaughan, ON, Canada - L4K1W6.'
         ]
@@ -191,7 +191,7 @@ export const LEGAL_DOCUMENTS: LegalDocument[] = [
           'Dénomination : STARTBILL INC.',
           'Siège social : 6-2160 Highway 7, suite 653 Vaughan, ON, Canada - L4K1W6.',
           'Numéro de société fédérale : 1001795209.',
-          'Courriel de contact : contact.startbill@gmail.com.'
+          'Courriel de contact : contact@startbill.ca.'
         ]
       },
       {
@@ -222,7 +222,7 @@ export const LEGAL_DOCUMENTS: LegalDocument[] = [
       {
         title: '6. Liens, contact et mises à jour',
         content: [
-          'Pour tout signalement ou question : contact.startbill@gmail.com.',
+          'Pour tout signalement ou question : contact@startbill.ca.',
           'Date de dernière mise à jour : 4 novembre 2026.'
         ]
       }
@@ -371,7 +371,7 @@ export const LEGAL_DOCUMENTS: LegalDocument[] = [
       {
         title: '2. Procédure d’annulation',
         content: [
-          'L’annulation s’effectue en un clic depuis les paramètres du compte ou par courriel à contact.startbill@gmail.com sans pénalité.'
+          'L’annulation s’effectue en un clic depuis les paramètres du compte ou par courriel à support@startbill.ca sans pénalité.'
         ]
       },
       {
@@ -625,7 +625,7 @@ export const LEGAL_DOCUMENTS: LegalDocument[] = [
       {
         title: '1. Canal officiel et prise de contact',
         content: [
-          'STARTBILL centralise l’ensemble de ses demandes de support et réclamations à l’adresse électronique officielle : contact.startbill@gmail.com.',
+          'STARTBILL centralise l’ensemble de ses demandes de support et réclamations à l’adresse électronique officielle : support@startbill.ca.',
           'Pour un traitement efficace, l’utilisateur est invité à préciser son identifiant de compte, la description détaillée de la demande et les éventuels messages d’erreur.'
         ]
       },

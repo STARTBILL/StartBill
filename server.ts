@@ -1303,7 +1303,7 @@ app.get('/api/domain-config', publicConfigRateLimiter, (_req: Request, res: Resp
       'startbill-dev.firebaseapp.com',
       'localhost',
     ],
-    supportEmail: 'contact.startbill@gmail.com',
+    supportEmail: 'support@startbill.ca',
     status: 'configured',
   });
 });
@@ -1370,7 +1370,8 @@ app.use(createRegionIsolationMiddleware(db));
 // -------------------------------------------------------------
 // SÉCURITÉ BACKEND : RBAC & Protection des Routes Administration
 // -------------------------------------------------------------
-export const PRIMARY_ADMIN_EMAIL = 'contact.startbill@gmail.com';
+export const PRIMARY_ADMIN_EMAIL = 'contact@startbill.ca';
+export const LEGACY_PRIMARY_ADMIN_EMAIL = 'contact.startbill@gmail.com';
 export const CANADA_ADMIN_EMAIL = 'admin.canada@startbill.com';
 
 export function isVerifiedAdminAuthUser(authUser?: AuthenticatedRegionRequest['authUser']): boolean {
@@ -1380,6 +1381,7 @@ export function isVerifiedAdminAuthUser(authUser?: AuthenticatedRegionRequest['a
   const verifiedEmail = (authUser.email || '').toLowerCase().trim();
   return (
     verifiedEmail === PRIMARY_ADMIN_EMAIL.toLowerCase() ||
+    verifiedEmail === LEGACY_PRIMARY_ADMIN_EMAIL.toLowerCase() ||
     verifiedEmail === CANADA_ADMIN_EMAIL.toLowerCase()
   );
 }
@@ -2181,7 +2183,7 @@ const requireActiveSubscription = createRequireActiveSubscription(
   resolveAuthoritativeSubscription,
   {
     minPlan: 'start',
-    allowAdminEmails: [PRIMARY_ADMIN_EMAIL, CANADA_ADMIN_EMAIL],
+    allowAdminEmails: [PRIMARY_ADMIN_EMAIL, LEGACY_PRIMARY_ADMIN_EMAIL, CANADA_ADMIN_EMAIL],
   }
 );
 
@@ -2189,7 +2191,7 @@ const requireProSubscription = createRequireActiveSubscription(
   resolveAuthoritativeSubscription,
   {
     minPlan: 'pro',
-    allowAdminEmails: [PRIMARY_ADMIN_EMAIL, CANADA_ADMIN_EMAIL],
+    allowAdminEmails: [PRIMARY_ADMIN_EMAIL, LEGACY_PRIMARY_ADMIN_EMAIL, CANADA_ADMIN_EMAIL],
   }
 );
 
@@ -3082,7 +3084,7 @@ app.post('/api/contact', contactRateLimiter, async (req: Request, res: Response)
     if (!db) {
       res.status(503).json({
         success: false,
-        error: "Le service de messagerie n'est pas disponible pour le moment. Écris à contact.startbill@gmail.com.",
+        error: "Le service de messagerie n'est pas disponible pour le moment. Écris à support@startbill.ca.",
       });
       return;
     }
@@ -3093,7 +3095,7 @@ app.post('/api/contact', contactRateLimiter, async (req: Request, res: Response)
     console.error('[Contact API] Failed to persist contact message:', err);
     res.status(500).json({
       success: false,
-      error: "Impossible d'enregistrer ta demande pour le moment. Réessaie ou écris à contact.startbill@gmail.com.",
+      error: "Impossible d'enregistrer ta demande pour le moment. Réessaie ou écris à support@startbill.ca.",
     });
   }
 });

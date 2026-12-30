@@ -571,7 +571,7 @@ export async function deleteCurrentUserAccountAndData(): Promise<DeleteAccountRe
     console.error('[Erasure] Failed to delete user account:', err?.code || err);
     return {
       success: false,
-      error: 'Impossible de finaliser la suppression pour le moment. Réessayez ou contactez contact.startbill@gmail.com.',
+      error: 'Impossible de finaliser la suppression pour le moment. Réessayez ou contactez support@startbill.ca.',
     };
   }
 }

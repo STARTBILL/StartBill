@@ -29,6 +29,7 @@ service cloud.firestore {
         request.auth.token.email != null &&
         request.auth.token.email_verified == true &&
         (
+          request.auth.token.email.lower() == 'contact@startbill.ca' ||
           request.auth.token.email.lower() == 'contact.startbill@gmail.com' ||
           request.auth.token.email.lower() == 'admin.canada@startbill.com'
         );

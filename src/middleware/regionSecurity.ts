@@ -78,6 +78,7 @@ export function createRegionIsolationMiddleware(db: Firestore | null) {
         if (hasUserRecord) {
           const isSuperAdmin =
             req.authUser?.emailVerified === true && (
+              verifiedEmail === 'contact@startbill.ca' ||
               verifiedEmail === 'contact.startbill@gmail.com' ||
               verifiedEmail === 'admin.canada@startbill.com' ||
               userRole === 'admin'
