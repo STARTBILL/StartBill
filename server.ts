@@ -27,6 +27,7 @@ import {
   evaluateSubscriptionPolicy,
   getPlanMinorUnitAmount,
 } from './src/lib/subscriptionPolicy';
+import { sendContactFormEmails } from './src/lib/serverMailer';
 
 dotenv.config();
 
@@ -3081,7 +3082,26 @@ app.post('/api/contact', contactRateLimiter, async (req: Request, res: Response)
       createdAt: new Date().toISOString(),
     };
 
-    if (!db) {
+    let persistedInDb = false;
+    if (db) {
+      try {
+        await setDoc(doc(db, 'contact_messages', referenceId), record);
+        persistedInDb = true;
+      } catch (dbErr) {
+        console.error('[Contact API] Failed to persist contact message in Firestore:', dbErr);
+      }
+    }
+
+    const mailResult = await sendContactFormEmails({
+      referenceId,
+      name,
+      email,
+      subject,
+      message,
+      createdAt: record.createdAt,
+    });
+
+    if (!persistedInDb && !mailResult.notificationSent) {
       res.status(503).json({
         success: false,
         error: "Le service de messagerie n'est pas disponible pour le moment. Écris à support@startbill.ca.",
@@ -3089,8 +3109,17 @@ app.post('/api/contact', contactRateLimiter, async (req: Request, res: Response)
       return;
     }
 
-    await setDoc(doc(db, 'contact_messages', referenceId), record);
-    res.status(201).json({ success: true, referenceId });
+    if (mailResult.configured && !mailResult.notificationSent) {
+      console.warn(`[Contact API] Email forwarding to ${mailResult.recipient} failed via ${mailResult.provider}: ${mailResult.error || 'unknown'}`);
+    } else if (!mailResult.configured) {
+      console.info(`[Contact API] Contact ${referenceId} saved in Firestore. Configure SMTP_* or RESEND_API_KEY in Secrets to forward to ${mailResult.recipient}.`);
+    }
+
+    res.status(201).json({
+      success: true,
+      referenceId,
+      emailSent: mailResult.notificationSent,
+    });
   } catch (err: any) {
     console.error('[Contact API] Failed to persist contact message:', err);
     res.status(500).json({
