@@ -33,7 +33,7 @@ export const LEGAL_COMPANY_INFO = {
   dpoName: 'Ferline GOUEFACK ZOGNI',
   dpoRole: 'Responsable de la protection des renseignements personnels (DPO)',
   website: 'STARTBILL.ca',
-  dossierPdfUrl: '/assets/aistudio/STARTBILL_Dossier_juridique_13_documents_Projet_32635ca7.pdf',
+  dossierPdfUrl: '/assets/STARTBILL_Dossier_juridique_14_documents.pdf',
   privacyPdfUrl: '/assets/aistudio/STARTBILL_Politique_de_confidentialite_Projet_3cc4ccaa.pdf'
 };
 
@@ -357,7 +357,7 @@ export const LEGAL_DOCUMENTS: LegalDocument[] = [
     category: 'terms_contracts',
     categoryLabel: 'Conditions & Contrats',
     summary: 'Règles d’annulation d’abonnement, gestion des incidents de facturation et respect des droits des consommateurs.',
-    versionDate: '4 novembre 2026',
+    versionDate: '29 décembre 2026',
     pdfUrl: LEGAL_COMPANY_INFO.dossierPdfUrl,
     tags: ['Remboursement', 'Résiliation', 'Contrat', 'Garantie'],
     sections: [
@@ -378,6 +378,20 @@ export const LEGAL_DOCUMENTS: LegalDocument[] = [
         title: '3. Incidents techniques et facturations erronées',
         content: [
           'En cas d’anomalie technique, de double débit avéré ou d’interruption prolongée de service, STARTBILL procède au remboursement complet sur demande après vérification dans un délai de 5 à 10 jours ouvrés.'
+        ]
+      },
+      {
+        title: '4. Changement de forfait et conditions de remboursement',
+        content: [
+          '4.1. Passage du forfait START au forfait PRO',
+          'Durant les quatorze (14) premiers jours suivant la souscription au forfait START, l’utilisateur souhaitant passer au forfait PRO bénéficie d’une mise à niveau tarifaire avantageuse. Seule la différence de prix entre les deux forfaits lui sera facturée.',
+          'À compter du quinzième (15ᵉ) jour de souscription, à 00 h 00, tout passage au forfait PRO entraîne la facturation intégrale du nouveau forfait, sans déduction ni crédit correspondant au montant précédemment payé pour le forfait START.',
+          '4.2. Annulation et admissibilité au remboursement',
+          'Toute demande de remboursement liée à une annulation d’abonnement doit être soumise durant les quatorze (14) premiers jours suivant la souscription et demeure soumise aux conditions de remboursement applicables.',
+          'À compter du quinzième (15ᵉ) jour de souscription, à 00 h 00, aucun remboursement total ou partiel ne sera accordé au titre d’une annulation volontaire de l’abonnement.',
+          'L’utilisateur conserve toutefois la possibilité d’annuler son abonnement à tout moment, sans pénalité, et de bénéficier des fonctionnalités de son forfait jusqu’à la fin de la période de facturation déjà payée.',
+          '4.3. Exceptions légales et techniques',
+          'Les présentes dispositions ne limitent pas les droits impératifs reconnus aux utilisateurs par la législation applicable. Les situations de double facturation, de facturation erronée ou d’incident technique admissible demeurent soumises aux dispositions prévues à l’article 3 de la présente politique.'
         ]
       }
     ]

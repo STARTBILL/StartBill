@@ -23,6 +23,10 @@ import {
   createRequireActiveSubscription,
   hasActiveSubscriptionStatus,
 } from './src/middleware/subscriptionGuard';
+import {
+  evaluateSubscriptionPolicy,
+  getPlanMinorUnitAmount,
+} from './src/lib/subscriptionPolicy';
 
 dotenv.config();
 
@@ -400,6 +404,51 @@ function extractCurrentPeriodEndIso(subscription?: Stripe.Subscription | null): 
   return new Date(rawUnix * 1000).toISOString();
 }
 
+function extractSubscriptionStartedAtIso(subscription?: Stripe.Subscription | null): string | null {
+  if (!subscription) return null;
+  const rawStart = (subscription as any).start_date ?? subscription.created;
+  if (typeof rawStart !== 'number' || !Number.isFinite(rawStart) || rawStart <= 0) return null;
+  return new Date(rawStart * 1000).toISOString();
+}
+
+const refundRequestsBySubId = new Map<string, {
+  userId: string;
+  subscriptionId: string;
+  requestedAt: string;
+  startedAt: string | null;
+  cutoffAt: string | null;
+  status: 'refunded' | 'pending_manual_review';
+  stripeRefundId?: string;
+  reason?: string;
+}>();
+
+async function cancelPreviousSubscriptionOnUpgrade(
+  oldSubId: string | undefined,
+  newSubId: string | undefined,
+  ownerUid: string,
+  expectedCustomerId?: string
+): Promise<void> {
+  if (!stripe || !oldSubId || oldSubId === newSubId) return;
+  if (!/^sub_[A-Za-z0-9_]{6,120}$/.test(oldSubId)) return;
+  try {
+    const oldSub = await stripe.subscriptions.retrieve(oldSubId);
+    const oldCustomerId = typeof oldSub.customer === 'string' ? oldSub.customer : oldSub.customer?.id;
+    const belongsToOwner =
+      oldSub.metadata?.userId === ownerUid ||
+      Boolean(expectedCustomerId && oldCustomerId === expectedCustomerId);
+    if (!belongsToOwner) {
+      console.warn('[Stripe Upgrade] Refused to cancel subscription not owned by user.');
+      return;
+    }
+    if (oldSub.status !== 'canceled' && oldSub.status !== 'incomplete_expired') {
+      await stripe.subscriptions.cancel(oldSubId);
+      console.info(`[Stripe Upgrade] Canceled previous Start subscription ${oldSubId} after upgrade to ${newSubId || 'pro'}.`);
+    }
+  } catch (err: any) {
+    console.warn('[Stripe Upgrade] Could not cancel previous subscription (check Subscriptions: Write):', err?.type || err?.code || 'unknown');
+  }
+}
+
 function extractPriceIdFromSubscription(subscription?: Stripe.Subscription | null): string | undefined {
   const priceId = subscription?.items?.data?.[0]?.price?.id;
   return typeof priceId === 'string' && priceId.trim() ? priceId.trim() : undefined;
@@ -587,6 +636,7 @@ async function syncSubscriptionToFirestoreSafe(params: {
   sessionId?: string;
   stripePriceId?: string;
   planInterval?: 'monthly' | 'yearly';
+  startedAt?: string | null;
   currentPeriodEnd?: string | null;
   cancelAtPeriodEnd?: boolean;
   source?: AuthoritativeSubscriptionRecord['source'];
@@ -604,6 +654,7 @@ async function syncSubscriptionToFirestoreSafe(params: {
     stripeSubscriptionId: params.subscriptionId || previous?.stripeSubscriptionId,
     stripePriceId: params.stripePriceId || previous?.stripePriceId,
     planInterval: params.planInterval || previous?.planInterval,
+    startedAt: params.startedAt !== undefined ? params.startedAt : (previous?.startedAt ?? null),
     currentPeriodEnd: params.currentPeriodEnd !== undefined ? params.currentPeriodEnd : (previous?.currentPeriodEnd ?? null),
     cancelAtPeriodEnd: params.cancelAtPeriodEnd !== undefined ? params.cancelAtPeriodEnd : previous?.cancelAtPeriodEnd,
     lastVerifiedStripeSessionId: params.sessionId || previous?.lastVerifiedStripeSessionId,
@@ -641,6 +692,7 @@ async function syncSubscriptionToFirestoreSafe(params: {
       ...(record.stripeSubscriptionId ? { stripeSubscriptionId: record.stripeSubscriptionId } : {}),
       ...(record.stripePriceId ? { stripePriceId: record.stripePriceId } : {}),
       ...(record.planInterval ? { planInterval: record.planInterval } : {}),
+      ...(record.startedAt ? { startedAt: record.startedAt } : {}),
       ...(record.currentPeriodEnd ? { currentPeriodEnd: record.currentPeriodEnd } : {}),
       ...(record.cancelAtPeriodEnd !== undefined ? { cancelAtPeriodEnd: record.cancelAtPeriodEnd } : {}),
       ...(record.lastVerifiedStripeSessionId ? { lastVerifiedStripeSessionId: record.lastVerifiedStripeSessionId } : {}),
@@ -786,6 +838,7 @@ async function resolveAuthoritativeSubscription(
             stripeSubscriptionId: best.sub.id,
             stripePriceId: extractPriceIdFromSubscription(best.sub),
             planInterval: extractIntervalFromSubscription(best.sub),
+            startedAt: extractSubscriptionStartedAtIso(best.sub),
             currentPeriodEnd: extractCurrentPeriodEndIso(best.sub),
             cancelAtPeriodEnd: Boolean(best.sub.cancel_at_period_end),
             lastVerifiedStripeSessionId: recoveredSessionId,
@@ -959,10 +1012,20 @@ app.post(
                 sessionId: session.id,
                 stripePriceId: extractPriceIdFromSubscription(subscriptionObj),
                 planInterval: extractIntervalFromSubscription(subscriptionObj) || (session.metadata?.interval === 'yearly' ? 'yearly' : 'monthly'),
+                startedAt: extractSubscriptionStartedAtIso(subscriptionObj),
                 currentPeriodEnd: extractCurrentPeriodEndIso(subscriptionObj),
                 cancelAtPeriodEnd: subscriptionObj ? Boolean(subscriptionObj.cancel_at_period_end) : false,
                 source: 'webhook',
               });
+
+              if (session.metadata?.upgradeFromSubscriptionId && status !== 'canceled') {
+                await cancelPreviousSubscriptionOnUpgrade(
+                  session.metadata.upgradeFromSubscriptionId,
+                  subscriptionId,
+                  userId,
+                  customerId
+                );
+              }
             }
           } else if (session.mode === 'payment' && session.metadata?.invoiceId && userId) {
             const safeInvId = session.metadata.invoiceId;
@@ -1019,6 +1082,7 @@ app.post(
               subscriptionId: subscription.id,
               stripePriceId: extractPriceIdFromSubscription(subscription),
               planInterval: extractIntervalFromSubscription(subscription),
+              startedAt: extractSubscriptionStartedAtIso(subscription),
               currentPeriodEnd: extractCurrentPeriodEndIso(subscription),
               cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
               source: 'webhook',
@@ -1040,6 +1104,7 @@ app.post(
               subscriptionId: subscription.id,
               stripePriceId: extractPriceIdFromSubscription(subscription),
               planInterval: extractIntervalFromSubscription(subscription),
+              startedAt: extractSubscriptionStartedAtIso(subscription),
               currentPeriodEnd: extractCurrentPeriodEndIso(subscription),
               cancelAtPeriodEnd: false,
               source: 'webhook',
@@ -1075,6 +1140,7 @@ app.post(
               userEmail: stripeInvoice.customer_email || undefined,
               stripePriceId: extractPriceIdFromSubscription(subscriptionObj),
               planInterval: extractIntervalFromSubscription(subscriptionObj),
+              startedAt: extractSubscriptionStartedAtIso(subscriptionObj),
               currentPeriodEnd: extractCurrentPeriodEndIso(subscriptionObj),
               cancelAtPeriodEnd: subscriptionObj ? Boolean(subscriptionObj.cancel_at_period_end) : undefined,
               source: 'webhook',
@@ -1826,16 +1892,79 @@ app.post('/api/stripe/create-checkout-session', stripeRateLimiter, requireFireba
 
     // Utilise le Price ID officiel de config/plans.js si configuré, sinon fallback sécurisé CAD
     const configuredPriceId = getConfiguredPriceIdForPlan(planId, interval);
-    const unitAmountCADCents = interval === 'yearly'
-      ? Math.round(planConfig.priceCADYearlyTotal * 100)
-      : Math.round(planConfig.priceCAD * 100);
-    const currency = region === 'haiti' ? 'htg' : (region === 'afrique' ? 'xof' : 'cad');
-    const unitAmount = region === 'haiti'
-      ? (planId === 'pro' ? 30000 : 15000)
-      : (region === 'afrique' ? (planId === 'pro' ? 1500000 : 750000) : unitAmountCADCents);
+    const { amountMinor: unitAmount, currency } = getPlanMinorUnitAmount(planId, interval, region);
 
     if (!configuredPriceId) {
       console.info(`[Stripe Checkout] Placeholder priceId detected in config/plans.js for "${planId}" (${interval}). Using server-side CAD price_data fallback.`);
+    }
+
+    // Règle officielle Start -> Pro (jours 1-14 vs jour 15 à 00h00 heure de l'Est)
+    const authHeader = req.headers.authorization || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+    const currentSub = await resolveAuthoritativeSubscription(verifiedUserId, verifiedUserEmail, {
+      forceRefresh: true,
+      bearerToken,
+    });
+    const isStartToProUpgrade =
+      planId === 'pro' &&
+      Boolean(currentSub) &&
+      currentSub!.plan === 'start' &&
+      hasActiveSubscriptionStatus(currentSub!.status);
+
+    let upgradePolicyMeta: {
+      upgradeFromSubscriptionId?: string;
+      upgradePolicy?: 'difference_only' | 'full_price';
+      upgradeCreditMinor?: string;
+      couponId?: string;
+      cutoffAt?: string | null;
+      startCreditMinor: number;
+      chargeAmountMinor: number;
+    } = {
+      startCreditMinor: 0,
+      chargeAmountMinor: unitAmount,
+    };
+
+    if (isStartToProUpgrade && currentSub) {
+      const policyEval = evaluateSubscriptionPolicy({
+        plan: currentSub.plan,
+        status: currentSub.status,
+        startedAt: currentSub.startedAt,
+        currentInterval: currentSub.planInterval || 'monthly',
+        targetInterval: interval,
+        region,
+      });
+
+      upgradePolicyMeta = {
+        upgradeFromSubscriptionId: currentSub.stripeSubscriptionId,
+        upgradePolicy: policyEval.upgradeMode === 'difference_only' ? 'difference_only' : 'full_price',
+        upgradeCreditMinor: String(policyEval.startCreditMinor),
+        cutoffAt: policyEval.cutoffAt,
+        startCreditMinor: policyEval.startCreditMinor,
+        chargeAmountMinor: policyEval.upgradeChargeAmountMinor,
+      };
+
+      if (policyEval.isWithinFirst14Days && policyEval.startCreditMinor > 0) {
+        try {
+          const coupon = await stripe.coupons.create({
+            amount_off: policyEval.startCreditMinor,
+            currency,
+            duration: 'once',
+            name: 'Crédit mise à niveau Start → Pro (14j)',
+            metadata: {
+              userId: verifiedUserId,
+              fromSubscriptionId: currentSub.stripeSubscriptionId || '',
+              policy: 'start_to_pro_14d_diff',
+            },
+          });
+          upgradePolicyMeta.couponId = coupon.id;
+        } catch (couponErr: any) {
+          console.error('[Stripe Upgrade] Could not create 14-day upgrade coupon:', couponErr?.type || couponErr?.code || 'unknown');
+          res.status(400).json({
+            error: 'Impossible d’appliquer la réduction de mise à niveau (différence Start → Pro). Vérifiez que la clé Stripe dispose de la permission « Coupons : Écriture » afin d’éviter toute surfacturation.',
+          });
+          return;
+        }
+      }
     }
 
     const configuredTaxRateIds = (process.env.STRIPE_TAX_RATE_IDS || '')
@@ -1881,11 +2010,21 @@ app.post('/api/stripe/create-checkout-session', stripeRateLimiter, requireFireba
         enabled: true,
       },
       ...(useAutomaticTax ? { automatic_tax: { enabled: true } } : {}),
+      ...(upgradePolicyMeta.couponId ? { discounts: [{ coupon: upgradePolicyMeta.couponId }] } : {}),
       metadata: {
         userId: verifiedUserId,
         planId,
         interval,
         region,
+        ...(upgradePolicyMeta.upgradeFromSubscriptionId
+          ? { upgradeFromSubscriptionId: upgradePolicyMeta.upgradeFromSubscriptionId }
+          : {}),
+        ...(upgradePolicyMeta.upgradePolicy
+          ? { upgradePolicy: upgradePolicyMeta.upgradePolicy }
+          : {}),
+        ...(upgradePolicyMeta.upgradeCreditMinor
+          ? { upgradeCreditMinor: upgradePolicyMeta.upgradeCreditMinor }
+          : {}),
       },
       subscription_data: {
         ...(useExplicitTaxRates ? { default_tax_rates: configuredTaxRateIds } : {}),
@@ -1894,6 +2033,9 @@ app.post('/api/stripe/create-checkout-session', stripeRateLimiter, requireFireba
           planId,
           interval,
           region,
+          ...(upgradePolicyMeta.upgradeFromSubscriptionId
+            ? { upgradedFromSubscriptionId: upgradePolicyMeta.upgradeFromSubscriptionId }
+            : {}),
         },
       },
       line_items: [lineItem],
@@ -1909,6 +2051,10 @@ app.post('/api/stripe/create-checkout-session', stripeRateLimiter, requireFireba
       customerId,
       usingConfiguredPriceId: Boolean(configuredPriceId),
       taxMode: useExplicitTaxRates ? 'tax_rates' : (useAutomaticTax ? 'automatic_tax' : 'none'),
+      upgradePolicy: upgradePolicyMeta.upgradePolicy || null,
+      startCreditMinor: upgradePolicyMeta.startCreditMinor,
+      chargeAmountMinor: upgradePolicyMeta.chargeAmountMinor,
+      cutoffAt: upgradePolicyMeta.cutoffAt || null,
     });
   } catch (err: any) {
     console.error('[Stripe Checkout] Error:', err?.type || err?.code || 'unknown');
@@ -2057,27 +2203,214 @@ app.get('/api/stripe/subscription-status', stripeRateLimiter, requireFirebaseAut
     const record = await resolveAuthoritativeSubscription(uid, email || undefined, { forceRefresh, bearerToken });
     const status: SubscriptionStatus = record?.status || 'inactive';
     const isActive = hasActiveSubscriptionStatus(status);
+    const effectivePlan = isActive ? (record?.plan || 'free') : 'free';
+    const targetRegion = req.userRegion || 'canada';
+    const policy = evaluateSubscriptionPolicy({
+      plan: effectivePlan,
+      status,
+      startedAt: record?.startedAt || null,
+      currentInterval: record?.planInterval || 'monthly',
+      targetInterval: record?.planInterval || 'monthly',
+      region: targetRegion,
+    });
     res.json({
       success: true,
       isActive,
       pastDue: status === 'past_due',
-      plan: isActive ? (record?.plan || 'free') : 'free',
+      plan: effectivePlan,
       status,
       stripeCustomerId: record?.stripeCustomerId || null,
       stripeSubscriptionId: record?.stripeSubscriptionId || null,
       stripePriceId: record?.stripePriceId || null,
       planInterval: record?.planInterval || null,
+      startedAt: record?.startedAt || null,
       currentPeriodEnd: record?.currentPeriodEnd || null,
       cancelAtPeriodEnd: Boolean(record?.cancelAtPeriodEnd),
       lastVerifiedStripeSessionId: record?.lastVerifiedStripeSessionId || null,
       source: record?.source || 'none',
       updatedAt: record?.updatedAt || null,
+      policy,
     });
   } catch (err: any) {
     console.error('[Subscription Status] Error:', err?.type || err?.code || 'unknown');
     res.status(500).json({
       success: false,
       error: 'Erreur lors de la vérification du statut d’abonnement.',
+    });
+  }
+});
+
+// -------------------------------------------------------------
+// 4.2 CANCEL SUBSCRIPTION (Enforces Day-15 00:00 No-Refund Policy)
+// -------------------------------------------------------------
+app.post('/api/stripe/cancel-subscription', stripeRateLimiter, requireFirebaseAuth, async (req: AuthenticatedRegionRequest, res: Response): Promise<void> => {
+  try {
+    const uid = req.authUser!.uid;
+    const email = (req.authUser!.email || '').toLowerCase();
+    const requestRefund = Boolean(req.body?.requestRefund);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : undefined;
+    const authHeader = req.headers.authorization || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+
+    if (!stripe) {
+      res.status(400).json({
+        success: false,
+        error: 'Stripe n’est pas encore configuré sur le serveur.',
+      });
+      return;
+    }
+
+    const record = await resolveAuthoritativeSubscription(uid, email || undefined, {
+      forceRefresh: true,
+      bearerToken,
+    });
+
+    if (!record || !record.stripeSubscriptionId || !hasActiveSubscriptionStatus(record.status)) {
+      res.status(404).json({
+        success: false,
+        error: 'Aucun abonnement payant actif trouvé pour ce compte.',
+      });
+      return;
+    }
+
+    const targetRegion = req.userRegion || 'canada';
+    const policy = evaluateSubscriptionPolicy({
+      plan: record.plan,
+      status: record.status,
+      startedAt: record.startedAt || null,
+      currentInterval: record.planInterval || 'monthly',
+      targetInterval: record.planInterval || 'monthly',
+      region: targetRegion,
+    });
+
+    // Règle stricte : à compter du 15e jour à 00h00 (HE), aucun remboursement total ou partiel
+    if (requestRefund && !policy.refundEligible) {
+      res.status(400).json({
+        success: false,
+        code: 'REFUND_WINDOW_EXPIRED',
+        refundEligible: false,
+        cutoffAt: policy.cutoffAt,
+        cutoffLabelFr: policy.cutoffLabelFr,
+        error: policy.cutoffLabelFr
+          ? `Aucun remboursement possible : le délai de 14 jours est expiré depuis le ${policy.cutoffLabelFr}. Vous pouvez toutefois annuler votre abonnement sans pénalité afin de conserver l’accès jusqu’à la fin de la période déjà payée.`
+          : 'À compter du 15e jour de souscription à 00 h 00 (HE), aucun remboursement total ou partiel n’est accordé pour une annulation volontaire.',
+      });
+      return;
+    }
+
+    const subId = record.stripeSubscriptionId;
+    let updatedSub: Stripe.Subscription;
+    try {
+      updatedSub = await stripe.subscriptions.update(subId, {
+        cancel_at_period_end: true,
+        metadata: {
+          cancelRequestedAt: new Date().toISOString(),
+          refundRequested: requestRefund ? 'true' : 'false',
+          refundEligibleAtCancel: policy.refundEligible ? 'true' : 'false',
+        },
+      });
+    } catch (updateErr: any) {
+      console.error('[Stripe Cancel] subscriptions.update failed:', updateErr?.type || updateErr?.code || 'unknown');
+      res.status(400).json({
+        success: false,
+        fallbackToPortal: true,
+        error: 'Impossible d’annuler automatiquement via la clé Stripe actuelle (permission « Subscriptions : Écriture » requise). Veuillez ouvrir le portail de gestion Stripe pour annuler sans pénalité.',
+      });
+      return;
+    }
+
+    let refundStatus: 'none' | 'refunded' | 'pending_manual_review' = 'none';
+    let stripeRefundId: string | undefined;
+
+    if (requestRefund && policy.refundEligible) {
+      refundStatus = 'pending_manual_review';
+      try {
+        const latestInvoiceId =
+          typeof updatedSub.latest_invoice === 'string'
+            ? updatedSub.latest_invoice
+            : updatedSub.latest_invoice?.id;
+        if (latestInvoiceId) {
+          const inv = await stripe.invoices.retrieve(latestInvoiceId);
+          const rawPi = (inv as any).payment_intent;
+          const paymentIntentId = typeof rawPi === 'string' ? rawPi : rawPi?.id;
+          if (paymentIntentId && typeof inv.amount_paid === 'number' && inv.amount_paid > 0) {
+            const refund = await stripe.refunds.create({
+              payment_intent: paymentIntentId,
+              reason: 'requested_by_customer',
+              metadata: {
+                userId: uid,
+                subscriptionId: subId,
+                policy: 'within_14_days',
+              },
+            });
+            stripeRefundId = refund.id;
+            refundStatus = 'refunded';
+          }
+        }
+      } catch (refundErr: any) {
+        console.warn('[Stripe Refund] Automatic refund skipped (manual review queued):', refundErr?.type || refundErr?.code || 'unknown');
+      }
+
+      refundRequestsBySubId.set(subId, {
+        userId: uid,
+        subscriptionId: subId,
+        requestedAt: new Date().toISOString(),
+        startedAt: record.startedAt || null,
+        cutoffAt: policy.cutoffAt,
+        status: refundStatus === 'refunded' ? 'refunded' : 'pending_manual_review',
+        stripeRefundId,
+        reason,
+      });
+      if (refundRequestsBySubId.size > 5000) {
+        const oldestKey = refundRequestsBySubId.keys().next().value;
+        if (oldestKey) refundRequestsBySubId.delete(oldestKey);
+      }
+    }
+
+    await syncSubscriptionToFirestoreSafe({
+      userId: uid,
+      plan: record.plan,
+      status: mapStripeSubscriptionStatus(updatedSub.status),
+      customerId: record.stripeCustomerId,
+      subscriptionId: subId,
+      userEmail: email || undefined,
+      stripePriceId: extractPriceIdFromSubscription(updatedSub),
+      planInterval: extractIntervalFromSubscription(updatedSub) || record.planInterval,
+      startedAt: extractSubscriptionStartedAtIso(updatedSub) || record.startedAt,
+      currentPeriodEnd: extractCurrentPeriodEndIso(updatedSub),
+      cancelAtPeriodEnd: Boolean(updatedSub.cancel_at_period_end),
+      source: 'stripe_api',
+    });
+
+    const periodEnd = extractCurrentPeriodEndIso(updatedSub);
+    const periodEndLabel = periodEnd
+      ? new Date(periodEnd).toLocaleDateString('fr-CA', { year: 'numeric', month: 'long', day: 'numeric' })
+      : null;
+
+    const message =
+      refundStatus === 'refunded'
+        ? 'Votre abonnement est annulé et votre remboursement Stripe a été émis (délai bancaire habituel : 5 à 10 jours ouvrés).'
+        : refundStatus === 'pending_manual_review'
+          ? 'Votre abonnement est annulé et votre demande de remboursement (soumise dans les 14 premiers jours) a été enregistrée pour traitement sous 5 à 10 jours ouvrés.'
+          : periodEndLabel
+            ? `Votre abonnement est annulé sans pénalité. Vous conservez l’accès à vos fonctionnalités jusqu’au ${periodEndLabel}. Aucun remboursement n’est émis.`
+            : 'Votre abonnement est annulé sans pénalité jusqu’à la fin de la période payée.';
+
+    res.json({
+      success: true,
+      cancelAtPeriodEnd: Boolean(updatedSub.cancel_at_period_end),
+      currentPeriodEnd: periodEnd,
+      refundEligible: policy.refundEligible,
+      refundStatus,
+      stripeRefundId: stripeRefundId || null,
+      cutoffAt: policy.cutoffAt,
+      message,
+    });
+  } catch (err: any) {
+    console.error('[Stripe Cancel] Error:', err?.type || err?.code || 'unknown');
+    res.status(500).json({
+      success: false,
+      error: 'Erreur lors de l’annulation de l’abonnement.',
     });
   }
 });
@@ -2362,10 +2695,20 @@ app.post('/api/stripe/verify-checkout-session', stripeRateLimiter, requireFireba
         sessionId: session.id,
         stripePriceId,
         planInterval,
+        startedAt: extractSubscriptionStartedAtIso(expandedSub),
         currentPeriodEnd,
         cancelAtPeriodEnd,
         source: 'stripe_api',
       });
+
+      if (session.metadata?.upgradeFromSubscriptionId && status !== 'canceled') {
+        await cancelPreviousSubscriptionOnUpgrade(
+          session.metadata.upgradeFromSubscriptionId,
+          subscriptionId,
+          ownerUid || verifiedUid,
+          customerId
+        );
+      }
 
       res.json({
         verified: true,

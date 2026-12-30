@@ -3,6 +3,11 @@ import { escapeCsvCell } from './fileSecurity';
 
 export type TerminalPresetId =
   | 'auto'
+  | 'supermarket_pos'
+  | 'lightspeed'
+  | 'shopify_pos'
+  | 'global_payments'
+  | 'td_merchant'
   | 'square'
   | 'stripe'
   | 'clover'
@@ -21,12 +26,14 @@ export interface TerminalColumnMapping {
   date: number;
   amount: number;
   tax: number;
+  taxSecondary: number;
   fee: number;
   paymentMethod: number;
   client: number;
   transactionId: number;
   status: number;
   description: number;
+  register: number;
 }
 
 export interface ParsedCsvTable {
@@ -57,13 +64,18 @@ export interface TerminalPreviewRow {
 
 export const TERMINAL_PRESET_LABELS: Record<TerminalPresetId, string> = {
   auto: 'Détection automatique',
+  supermarket_pos: 'Caisse / Supermarché (Rapport Z / POS)',
+  lightspeed: 'Lightspeed Retail / Resto',
+  shopify_pos: 'Shopify POS',
+  global_payments: 'Global Payments / Desjardins',
+  td_merchant: 'TD Solutions aux commerçants',
   square: 'Square',
   stripe: 'Stripe Terminal',
   clover: 'Clover',
   moneris: 'Moneris',
   sumup: 'SumUp',
   zettle: 'Zettle / PayPal',
-  custom: 'Autre terminal (CSV personnalisé)',
+  custom: 'Autre terminal / caisse (CSV personnalisé)',
 };
 
 export const PROVINCE_TAX_RATES: Record<string, { tps: number; tvq: number; label: string }> = {
@@ -199,6 +211,10 @@ function findColumnIndex(headers: string[], candidates: string[]): number {
 
 export function detectTerminalPreset(headers: string[]): TerminalPresetId {
   const joined = headers.map(normalizeHeader).join(' | ');
+  if (joined.includes('lightspeed') || (joined.includes('sale id') && joined.includes('register'))) return 'lightspeed';
+  if (joined.includes('shopify') || (joined.includes('pos location') && joined.includes('gross sales'))) return 'shopify_pos';
+  if (joined.includes('desjardins') || joined.includes('global payments') || joined.includes('no commercant')) return 'global_payments';
+  if (joined.includes('td merchant') || joined.includes('batch number') && joined.includes('card type')) return 'td_merchant';
   if (joined.includes('gross sales') && joined.includes('transaction id')) return 'square';
   if (joined.includes('total collected') && joined.includes('fees')) return 'square';
   if (joined.includes('created date utc') || (joined.includes('card id') && joined.includes('amount'))) return 'stripe';
@@ -206,12 +222,56 @@ export function detectTerminalPreset(headers: string[]): TerminalPresetId {
   if (joined.includes('trans date') || joined.includes('auth code') || joined.includes('moneris')) return 'moneris';
   if (joined.includes('payment type') && joined.includes('price gross')) return 'sumup';
   if (joined.includes('receipt number') && (joined.includes('vat') || joined.includes('zettle'))) return 'zettle';
+  if (
+    joined.includes('rapport z') ||
+    joined.includes('z report') ||
+    joined.includes('no ticket') ||
+    joined.includes('n ticket') ||
+    joined.includes('num ticket') ||
+    joined.includes('total ttc') ||
+    (joined.includes('caisse') && (joined.includes('tps') || joined.includes('tvq') || joined.includes('ticket') || joined.includes('recu'))) ||
+    (joined.includes('magasin') && (joined.includes('tps') || joined.includes('tvq') || joined.includes('total')))
+  ) {
+    return 'supermarket_pos';
+  }
   return 'custom';
 }
 
 export function suggestColumnMapping(headers: string[]): TerminalColumnMapping {
+  const taxPrimary = findColumnIndex(headers, [
+    'total tax',
+    'tax total',
+    'total taxes',
+    'taxes',
+    'tax amount',
+    'tps tvq',
+    'gst hst',
+    'gst',
+    'hst',
+    'tvh',
+    'tps',
+    'tax',
+    'vat',
+    'tva',
+    'taxe',
+  ]);
+  const rawTaxSecondary = findColumnIndex(headers, [
+    'tvq',
+    'qst',
+    'pst',
+    'tvp',
+    'tax 2',
+    'taxe provinciale',
+  ]);
+  const taxSecondary = rawTaxSecondary !== taxPrimary ? rawTaxSecondary : -1;
+
   return {
     date: findColumnIndex(headers, [
+      'date vente',
+      'date de vente',
+      'sale date',
+      'receipt date',
+      'date ticket',
       'date',
       'trans date',
       'transaction date',
@@ -223,9 +283,12 @@ export function suggestColumnMapping(headers: string[]): TerminalColumnMapping {
       'timestamp',
     ]),
     amount: findColumnIndex(headers, [
+      'total ttc',
+      'montant ttc',
       'total collected',
       'gross sales',
       'total amount',
+      'total vente',
       'total',
       'amount',
       'price gross',
@@ -234,17 +297,11 @@ export function suggestColumnMapping(headers: string[]): TerminalColumnMapping {
       'montant',
       'gross',
       'net sales',
+      'total ht',
+      'sous total',
     ]),
-    tax: findColumnIndex(headers, [
-      'tax',
-      'taxes',
-      'tax amount',
-      'tps tvq',
-      'gst hst',
-      'vat',
-      'tva',
-      'taxe',
-    ]),
+    tax: taxPrimary,
+    taxSecondary,
     fee: findColumnIndex(headers, [
       'fees',
       'fee',
@@ -255,6 +312,8 @@ export function suggestColumnMapping(headers: string[]): TerminalColumnMapping {
       'terminal fee',
     ]),
     paymentMethod: findColumnIndex(headers, [
+      'mode reglement',
+      'reglement',
       'payment method',
       'payment type',
       'card brand',
@@ -264,6 +323,7 @@ export function suggestColumnMapping(headers: string[]): TerminalColumnMapping {
       'mode de paiement',
       'methode de paiement',
       'type de carte',
+      'interac',
       'paiement',
     ]),
     client: findColumnIndex(headers, [
@@ -273,16 +333,29 @@ export function suggestColumnMapping(headers: string[]): TerminalColumnMapping {
       'client',
       'customer email',
       'cardholder',
+      'fidelite',
+      'carte fidelite',
       'nom du client',
       'email',
       'courriel',
     ]),
     transactionId: findColumnIndex(headers, [
+      'no ticket',
+      'n ticket',
+      'num ticket',
+      'numero ticket',
+      'no recu',
+      'num recu',
+      'numero recu',
+      'ticket',
+      'recu',
+      'receipt number',
+      'sale id',
       'transaction id',
       'payment id',
       'trans id',
       'order id',
-      'receipt number',
+      'batch number',
       'reference',
       'ref',
       'auth code',
@@ -299,6 +372,11 @@ export function suggestColumnMapping(headers: string[]): TerminalColumnMapping {
     ]),
     description: findColumnIndex(headers, [
       'description',
+      'rayon',
+      'departement',
+      'department',
+      'categorie',
+      'category',
       'item',
       'items',
       'notes',
@@ -307,6 +385,17 @@ export function suggestColumnMapping(headers: string[]): TerminalColumnMapping {
       'product',
       'libelle',
       'detail',
+    ]),
+    register: findColumnIndex(headers, [
+      'caisse',
+      'caissier',
+      'register',
+      'pos location',
+      'pos',
+      'magasin',
+      'succursale',
+      'store',
+      'terminal',
     ]),
   };
 }
@@ -501,11 +590,14 @@ export function buildTerminalPreviewRows(
     const parsedDate = parseTerminalDate(rawDate);
     const rawAmount = parseLocalizedAmount(getCell(mapping.amount));
     const rawTax = mapping.tax >= 0 ? parseLocalizedAmount(getCell(mapping.tax)) : NaN;
+    const rawTaxSecondary =
+      mapping.taxSecondary >= 0 ? parseLocalizedAmount(getCell(mapping.taxSecondary)) : NaN;
     const rawFee = mapping.fee >= 0 ? parseLocalizedAmount(getCell(mapping.fee)) : NaN;
     const rawStatus = getCell(mapping.status);
     const rawTxId = getCell(mapping.transactionId);
     const rawClient = getCell(mapping.client);
     const rawDesc = getCell(mapping.description);
+    const rawRegister = getCell(mapping.register);
     const paymentMethod = normalizePaymentLabel(getCell(mapping.paymentMethod));
 
     const fallbackId = parsedDate && Number.isFinite(rawAmount)
@@ -536,13 +628,27 @@ export function buildTerminalPreviewRows(
     let total = 0;
 
     if (!error && rawAmount > 0) {
-      if (taxMode === 'from_csv' && Number.isFinite(rawTax) && rawTax >= 0) {
-        const safeTax = Math.min(rawTax, rawAmount);
-        const split = splitTaxesByProvince(safeTax, province);
-        tps = split.tps;
-        tvq = split.tvq;
-        total = Number(rawAmount.toFixed(2));
-        subtotal = Number(Math.max(0, total - tps - tvq).toFixed(2));
+      const hasPrimaryTax = Number.isFinite(rawTax) && rawTax >= 0;
+      const hasSecondaryTax = Number.isFinite(rawTaxSecondary) && rawTaxSecondary >= 0;
+
+      if (taxMode === 'from_csv' && (hasPrimaryTax || hasSecondaryTax)) {
+        if (mapping.taxSecondary >= 0 && (hasPrimaryTax || hasSecondaryTax)) {
+          // Separate TPS/TVH and TVQ/TVP columns (common in supermarket POS exports)
+          const safeTps = Math.max(0, Math.min(hasPrimaryTax ? rawTax : 0, rawAmount));
+          const remaining = Math.max(0, rawAmount - safeTps);
+          const safeTvq = Math.max(0, Math.min(hasSecondaryTax ? rawTaxSecondary : 0, remaining));
+          tps = Number(safeTps.toFixed(2));
+          tvq = Number(safeTvq.toFixed(2));
+          total = Number(rawAmount.toFixed(2));
+          subtotal = Number(Math.max(0, total - tps - tvq).toFixed(2));
+        } else {
+          const safeTax = Math.min(rawTax, rawAmount);
+          const split = splitTaxesByProvince(safeTax, province);
+          tps = split.tps;
+          tvq = split.tvq;
+          total = Number(rawAmount.toFixed(2));
+          subtotal = Number(Math.max(0, total - tps - tvq).toFixed(2));
+        }
       } else if (taxMode === 'included_province' && combinedRate > 0) {
         total = Number(rawAmount.toFixed(2));
         const subCents = Math.round((total * 100) / (1 + combinedRate));
@@ -567,13 +673,15 @@ export function buildTerminalPreviewRows(
     }
 
     const fee = Number.isFinite(rawFee) ? Number(Math.abs(rawFee).toFixed(2)) : 0;
+    const baseDesc = rawDesc || `Vente caisse / terminal ${terminalName}`;
+    const fullDesc = rawRegister ? `${baseDesc} (${rawRegister})` : baseDesc;
 
     return {
       rowIndex: idx + 1,
       transactionId,
       date: parsedDate || rawDate || '',
       clientName: (rawClient || `Client ${terminalName}`).slice(0, 100),
-      description: (rawDesc || `Vente terminal ${terminalName}`).slice(0, 160),
+      description: fullDesc.slice(0, 160),
       paymentMethod,
       rawStatus,
       isExcludedStatus,
@@ -665,5 +773,27 @@ export function generateTerminalCsvTemplate(): string {
   const sample2 = ['2026-12-16', 'TX-1002', 'Marie Tremblay', 'Consultation rapide', '57.49', '7.49', '1.80', 'Visa', 'Paid'];
   return [header, sample1, sample2]
     .map((line) => line.map((cell) => escapeCsvCell(cell)).join(','))
+    .join('\r\n');
+}
+
+export function generateSupermarketCsvTemplate(): string {
+  const header = [
+    'Date vente',
+    'No ticket',
+    'Caisse',
+    'Rayon',
+    'Client',
+    'Total TTC',
+    'TPS',
+    'TVQ',
+    'Frais',
+    'Mode reglement',
+    'Statut',
+  ];
+  const sample1 = ['2026-12-28', 'Z-2026-001', 'Caisse 1', 'Rapport Z Epicerie', 'Client Supermarche', '142.85', '6.22', '12.40', '2.10', 'Interac', 'Paye'];
+  const sample2 = ['2026-12-28', 'Z-2026-002', 'Caisse 2', 'Boulangerie & Frais', 'Client Supermarche', '68.90', '0.00', '0.00', '0.00', 'Comptant', 'Paye'];
+  const sample3 = ['2026-12-28', 'Z-2026-003', 'Caisse 1', 'Produits menagers', 'Client Supermarche', '45.99', '2.00', '3.99', '1.25', 'Visa', 'Paye'];
+  return [header, sample1, sample2, sample3]
+    .map((line) => line.map((cell) => escapeCsvCell(cell)).join(';'))
     .join('\r\n');
 }

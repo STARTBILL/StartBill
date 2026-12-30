@@ -6,6 +6,7 @@
 import { getAuthHeaders } from './authHeaders';
 import { isSafeStripeRedirectUrl } from './inputSecurity';
 import { apiUrl } from './apiBase';
+import type { SubscriptionPolicyEvaluation } from './subscriptionPolicy';
 
 export interface StripeConfigResponse {
   publishableKey: string;
@@ -83,9 +84,16 @@ export const STRIPE_ACCESS_POLICY_SPEC = [
   {
     resource: 'Subscriptions (Abonnements)',
     apiEndpoint: '/v1/subscriptions',
-    recommended: 'Lecture (Read)',
-    description: 'Lire et synchroniser le statut des forfaits (Start & Pro) depuis l’API Stripe.',
-    riskIfOmitted: 'Synchronisation incomplète des renouvellements et annulations.'
+    recommended: 'Écriture (Write) — ou Lecture seule',
+    description: 'Lire, synchroniser, annuler en fin de période et clôturer l’ancien forfait Start lors d’une mise à niveau vers Pro.',
+    riskIfOmitted: 'Synchronisation incomplète des renouvellements et annulations automatiques.'
+  },
+  {
+    resource: 'Coupons (Remises ponctuelles)',
+    apiEndpoint: '/v1/coupons',
+    recommended: 'Écriture (Write)',
+    description: 'Appliquer automatiquement le crédit de différence (Pro − Start) lors d’une mise à niveau dans les 14 premiers jours.',
+    riskIfOmitted: 'La mise à niveau Start → Pro à la différence est bloquée par sécurité pour éviter toute surfacturation.'
   },
   {
     resource: 'Customer Portal (Portail Client)',
@@ -295,12 +303,62 @@ export interface StripeSubscriptionStatus {
   stripeSubscriptionId: string | null;
   stripePriceId: string | null;
   planInterval: 'monthly' | 'yearly' | null;
+  startedAt?: string | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
   lastVerifiedStripeSessionId?: string | null;
   source: 'webhook' | 'stripe_api' | 'firestore' | 'none';
   updatedAt: string | null;
+  policy?: SubscriptionPolicyEvaluation | null;
   error?: string;
+}
+
+export interface CancelSubscriptionResult {
+  success: boolean;
+  cancelAtPeriodEnd?: boolean;
+  currentPeriodEnd?: string | null;
+  refundEligible?: boolean;
+  refundStatus?: 'none' | 'refunded' | 'pending_manual_review';
+  stripeRefundId?: string | null;
+  cutoffAt?: string | null;
+  fallbackToPortal?: boolean;
+  code?: string;
+  message?: string;
+  error?: string;
+}
+
+export async function cancelStripeSubscription(params?: {
+  requestRefund?: boolean;
+  reason?: string;
+}): Promise<CancelSubscriptionResult> {
+  try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch(apiUrl('/api/stripe/cancel-subscription'), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        requestRefund: Boolean(params?.requestRefund),
+        reason: params?.reason || undefined,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        code: data?.code,
+        refundEligible: data?.refundEligible,
+        cutoffAt: data?.cutoffAt,
+        fallbackToPortal: data?.fallbackToPortal,
+        error: data?.error || 'Impossible d’annuler l’abonnement pour le moment.',
+      };
+    }
+    return data as CancelSubscriptionResult;
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Erreur de connexion lors de l’annulation.',
+    };
+  }
 }
 
 export async function fetchSubscriptionStatus(forceRefresh = false): Promise<StripeSubscriptionStatus | null> {

@@ -26,9 +26,11 @@ import {
   getStripeConfig, 
   fetchSubscriptionStatus,
   openBillingPortal,
+  cancelStripeSubscription,
   StripeConfigResponse,
   StripeSubscriptionStatus,
 } from '../lib/stripeService';
+import { evaluateSubscriptionPolicy } from '../lib/subscriptionPolicy';
 import { FEATURE_FLAGS } from '../config/featureFlags';
 import { STRIPE_PLANS } from '../../config/plans.js';
 
@@ -76,6 +78,10 @@ export const PricingPage: React.FC<PricingPageProps> = ({
   const [processingPlanId, setProcessingPlanId] = useState<'start' | 'pro' | null>(null);
   const [isOpeningPortal, setIsOpeningPortal] = useState<boolean>(false);
   const [isSyncingPlan, setIsSyncingPlan] = useState<boolean>(false);
+  const [showCancelModal, setShowCancelModal] = useState<boolean>(false);
+  const [cancelRequestRefund, setCancelRequestRefund] = useState<boolean>(false);
+  const [cancelReason, setCancelReason] = useState<string>('');
+  const [isCanceling, setIsCanceling] = useState<boolean>(false);
   const isProcessingCheckout = processingPlanId !== null;
 
   useEffect(() => {
@@ -167,6 +173,54 @@ export const PricingPage: React.FC<PricingPageProps> = ({
   const proMonthlyPrice = isAnnual && region === 'canada' && proPlanCfg
     ? proPlanCfg.priceCADYearlyMonthly
     : Math.round(currentPricing.pro * discountMultiplier);
+
+  const livePolicy = subscriptionStatus?.isActive
+    ? evaluateSubscriptionPolicy({
+        plan: subscriptionStatus.plan,
+        status: subscriptionStatus.status,
+        startedAt: subscriptionStatus.startedAt || subscriptionStatus.policy?.startedAt || null,
+        currentInterval: subscriptionStatus.planInterval || 'monthly',
+        targetInterval: isAnnual ? 'yearly' : 'monthly',
+        region,
+      })
+    : null;
+
+  const isActiveStartUser = Boolean(
+    subscriptionStatus?.isActive && subscriptionStatus.plan === 'start'
+  );
+  const upgradeDiffDisplay =
+    livePolicy && livePolicy.upgradeMode === 'difference_only'
+      ? (livePolicy.currency === 'xof'
+          ? livePolicy.upgradeChargeAmountMinor
+          : Number((livePolicy.upgradeChargeAmountMinor / 100).toFixed(2)))
+      : null;
+
+  const handleConfirmCancel = async () => {
+    if (isCanceling) return;
+    setIsCanceling(true);
+    try {
+      const res = await cancelStripeSubscription({
+        requestRefund: Boolean(livePolicy?.refundEligible && cancelRequestRefund),
+        reason: cancelReason.trim() || undefined,
+      });
+      if (!res.success) {
+        triggerToast(res.error || 'Impossible d’annuler votre abonnement.');
+        if (res.fallbackToPortal) {
+          setShowCancelModal(false);
+          await handleOpenBillingPortal();
+        }
+        return;
+      }
+      triggerToast(res.message || 'Abonnement annulé sans pénalité.');
+      setShowCancelModal(false);
+      setCancelRequestRefund(false);
+      setCancelReason('');
+      const refreshed = await refreshSubscriptionStatus(true);
+      if (refreshed) setSubscriptionStatus(refreshed);
+    } finally {
+      setIsCanceling(false);
+    }
+  };
 
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
@@ -277,15 +331,22 @@ export const PricingPage: React.FC<PricingPageProps> = ({
       period: '/ mois',
       description: proPlanCfg?.description || 'Solution complète avec alertes, analyses et coaching.',
       features: proPlanCfg?.featureMatrix || [],
-      buttonText: activePlan === 'pro' ? 'Plan Actuel' : 'S’abonner à Pro',
+      buttonText:
+        activePlan === 'pro'
+          ? 'Plan Actuel'
+          : isActiveStartUser && upgradeDiffDisplay !== null
+            ? `Passer à Pro (différence : ${upgradeDiffDisplay.toLocaleString('fr-FR')} ${currentPricing.currency})`
+            : isActiveStartUser
+              ? `Passer à Pro (${(isAnnual ? proMonthlyPrice * 12 : proMonthlyPrice).toLocaleString('fr-FR')} ${currentPricing.currency})`
+              : 'S’abonner à Pro',
       buttonVariant: 'dark'
     }
   ];
 
   const faqs = [
     {
-      question: 'Puis-je changer de plan ou résilier à tout moment ?',
-      answer: 'Oui, sans engagement. Vous pouvez passer à un plan supérieur ou rétrograder à tout moment depuis votre tableau de bord. La modification prend effet immédiatement.'
+      question: 'Comment fonctionnent le passage Start → Pro et les remboursements ?',
+      answer: 'Durant les 14 premiers jours suivant la souscription au forfait Start, vous ne payez que la différence de prix pour passer au forfait Pro. À compter du 15e jour à 00 h 00 (HE), le forfait Pro est facturé intégralement sans crédit. Pour les annulations volontaires, toute demande de remboursement doit être soumise dans les 14 premiers jours : à compter du 15e jour à 00 h 00 (HE), aucun remboursement total ou partiel n’est accordé, mais vous conservez l’accès jusqu’à la fin de la période déjà payée.'
     },
     {
       question: 'Comment la devise est-elle adaptée à ma région ?',
@@ -440,6 +501,15 @@ export const PricingPage: React.FC<PricingPageProps> = ({
                     ? 'Choisissez un forfait Start ou Pro ci-dessous pour débloquer la facturation illimitée et les rapports ARC/RQ.'
                     : 'Paiements gérés et sécurisés via Stripe (CAD).'}
             </p>
+            {subscriptionStatus?.isActive && livePolicy?.startedAt && (
+              <p
+                className={`text-[11px] font-semibold ${
+                  livePolicy.isWithinFirst14Days ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {livePolicy.summaryMessageFr}
+              </p>
+            )}
           </div>
 
           <div className="flex items-center flex-wrap gap-2 shrink-0">
@@ -452,6 +522,18 @@ export const PricingPage: React.FC<PricingPageProps> = ({
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncingPlan ? 'animate-spin' : ''}`} />
               <span>{isSyncingPlan ? 'Vérification…' : 'Synchroniser'}</span>
             </button>
+            {subscriptionStatus?.isActive && !subscriptionStatus?.cancelAtPeriodEnd && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCancelRequestRefund(Boolean(livePolicy?.refundEligible));
+                  setShowCancelModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold transition cursor-pointer"
+              >
+                <span>Annuler l’abonnement</span>
+              </button>
+            )}
             {(subscriptionStatus?.stripeCustomerId || user?.stripeCustomerId || subscriptionStatus?.isActive || subscriptionStatus?.status === 'past_due') && (
               <button
                 type="button"
@@ -463,6 +545,110 @@ export const PricingPage: React.FC<PricingPageProps> = ({
                 <span>{isOpeningPortal ? 'Ouverture...' : 'Gérer mon abonnement'}</span>
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Cancel & 14-Day Refund Policy Modal */}
+      {showCancelModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !isCanceling && setShowCancelModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black text-slate-900">
+                  Annuler mon abonnement
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Politique d’annulation et de remboursement StartBill (article 4)
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isCanceling}
+                onClick={() => setShowCancelModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {livePolicy?.refundEligible ? (
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs text-emerald-900 space-y-2">
+                <p className="font-bold">
+                  Vous êtes dans les 14 premiers jours (jour {livePolicy.daysElapsed}/14).
+                </p>
+                <p className="text-[11px] leading-relaxed">
+                  Votre annulation est admissible à une demande de remboursement jusqu’au{' '}
+                  <strong>{livePolicy.lastEligibleDayLabelFr}</strong>.
+                </p>
+                <label className="flex items-center gap-2 pt-1 cursor-pointer font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={cancelRequestRefund}
+                    onChange={(e) => setCancelRequestRefund(e.target.checked)}
+                    className="rounded border-emerald-400 text-emerald-600"
+                  />
+                  <span>Demander aussi le remboursement (14 premiers jours)</span>
+                </label>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs text-amber-900 space-y-1.5">
+                <p className="font-bold">
+                  Aucun remboursement applicable (délai de 14 jours expiré)
+                </p>
+                <p className="text-[11px] leading-relaxed">
+                  {livePolicy?.cutoffLabelFr
+                    ? `À compter du ${livePolicy.cutoffLabelFr}, aucun remboursement total ou partiel n’est accordé au titre d’une annulation volontaire.`
+                    : 'À compter du 15e jour de souscription à 00 h 00 (HE), aucun remboursement total ou partiel n’est accordé.'}{' '}
+                  Vous pouvez toutefois annuler sans pénalité et conserver l’accès jusqu’à la fin de la période déjà payée.
+                </p>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                Motif (optionnel)
+              </label>
+              <textarea
+                rows={2}
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="Ex. : pause temporaire de mon activité..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isCanceling}
+                onClick={() => setShowCancelModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                Conserver mon forfait
+              </button>
+              <button
+                type="button"
+                disabled={isCanceling}
+                onClick={handleConfirmCancel}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-black cursor-pointer"
+              >
+                {isCanceling && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {isCanceling
+                    ? 'Annulation...'
+                    : livePolicy?.refundEligible && cancelRequestRefund
+                      ? 'Annuler et demander remboursement'
+                      : 'Confirmer l’annulation'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -525,6 +711,27 @@ export const PricingPage: React.FC<PricingPageProps> = ({
                   {isAnnual && plan.price > 0 && (
                     <div className="text-[11px] text-emerald-600 font-bold mt-0.5">
                       Facturé annuellement ({(plan.price * 12).toLocaleString('fr-FR')} {plan.currencyDisplay}/an + taxes)
+                    </div>
+                  )}
+                  {plan.id === 'pro' && isActiveStartUser && livePolicy && (
+                    <div
+                      className={`mt-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                        livePolicy.upgradeMode === 'difference_only'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-amber-50 border-amber-200 text-amber-800'
+                      }`}
+                    >
+                      {livePolicy.upgradeMode === 'difference_only' && upgradeDiffDisplay !== null ? (
+                        <>
+                          Mise à niveau (jour {livePolicy.daysElapsed}/14) : payez seulement{' '}
+                          <strong>{upgradeDiffDisplay.toLocaleString('fr-FR')} {currentPricing.currency}</strong>{' '}
+                          (+ taxes) aujourd’hui, jusqu’au {livePolicy.lastEligibleDayLabelFr}.
+                        </>
+                      ) : (
+                        <>
+                          15e jour atteint{livePolicy.cutoffLabelFr ? ` (${livePolicy.cutoffLabelFr})` : ''} : tarif intégral Pro appliqué sans déduction Start.
+                        </>
+                      )}
                     </div>
                   )}
                 </div>

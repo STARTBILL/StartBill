@@ -22,6 +22,7 @@ import {
   LEGAL_COMPANY_INFO,
   LegalDocument
 } from '../data/legalDocuments';
+import { downloadLegalDocumentPdf } from '../lib/legalPdf';
 
 interface LegalPageProps {
   setScreen: (screen: ScreenId) => void;
@@ -128,7 +129,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition shadow-xs"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>13 Documents PDF</span>
+            <span>14 Documents PDF</span>
           </a>
         </div>
       </div>
@@ -312,16 +313,19 @@ export const LegalPage: React.FC<LegalPageProps> = ({
 
               {/* Action Buttons */}
               <div className="flex flex-wrap items-center gap-2 mt-4 pt-3 border-t border-slate-100">
-                <a
-                  href={activeDoc.pdfUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  download
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition shadow-xs"
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadLegalDocumentPdf(activeDoc);
+                    if (triggerToast) {
+                      triggerToast(`${activeDoc.docNumber} téléchargé en PDF.`);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition shadow-xs cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Télécharger le PDF original
-                </a>
+                  Télécharger ce document (PDF)
+                </button>
 
                 <button
                   onClick={handlePrint}
@@ -353,11 +357,21 @@ export const LegalPage: React.FC<LegalPageProps> = ({
                     {section.title}
                   </h3>
                   <div className="space-y-2 text-slate-700">
-                    {section.content.map((p, pIdx) => (
-                      <p key={pIdx} className="leading-relaxed">
-                        {p}
-                      </p>
-                    ))}
+                    {section.content.map((p, pIdx) => {
+                      const isSubsection = /^\d+\.\d+\./.test(p.trim());
+                      return (
+                        <p
+                          key={pIdx}
+                          className={
+                            isSubsection
+                              ? 'font-bold text-slate-900 pt-2 first:pt-0'
+                              : 'leading-relaxed'
+                          }
+                        >
+                          {p}
+                        </p>
+                      );
+                    })}
                   </div>
                 </div>
               ))}

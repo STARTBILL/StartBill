@@ -2410,7 +2410,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     className="bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-extrabold px-4 py-2 rounded-xl shadow-md transition cursor-pointer flex items-center gap-1.5"
                   >
                     <Zap className="w-3.5 h-3.5" />
-                    <span>{isBillingLoading ? 'Redirection Stripe...' : 'Passer en Pro (30 $/mois)'}</span>
+                    <span>{isBillingLoading ? 'Redirection Stripe...' : 'Passer en Pro'}</span>
                   </button>
                 ) : (
                   <button
@@ -2439,6 +2439,32 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     {stripeConfig?.isConfigured ? 'Gérer mon abonnement' : 'Suspendre PRO'}
                   </button>
                 )}
+              </div>
+            </div>
+
+            {/* Règle des 14 premiers jours (Mise à niveau Start → Pro & Remboursements) */}
+            <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-600">
+              <span>
+                <strong className="text-slate-800">Règle des 14 premiers jours :</strong>{' '}
+                mise à niveau Start → Pro à la différence uniquement (Pro − Start) et annulation admissible au remboursement.
+                À compter du <strong className="text-slate-800">15e jour à 00 h 00 (HE)</strong>, le tarif Pro intégral s’applique et{' '}
+                <strong className="text-slate-800">aucun remboursement</strong> n’est effectué.
+              </span>
+              <div className="flex items-center gap-3 shrink-0 font-bold">
+                <button
+                  type="button"
+                  onClick={() => setScreen('pricing')}
+                  className="text-blue-600 hover:underline cursor-pointer"
+                >
+                  Détails / Annuler
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScreen('legal')}
+                  className="text-slate-600 hover:underline cursor-pointer"
+                >
+                  DOC 05
+                </button>
               </div>
             </div>
 
@@ -2766,7 +2792,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-3.5 py-2 rounded-xl transition flex items-center gap-2 border border-slate-200"
               >
                 <Download className="w-3.5 h-3.5 text-blue-600" />
-                <span>Dossier 13 Documents (PDF)</span>
+                <span>Dossier 14 Documents (PDF)</span>
               </a>
             </div>
           </div>

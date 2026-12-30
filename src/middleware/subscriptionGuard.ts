@@ -14,6 +14,7 @@ export interface AuthoritativeSubscriptionRecord {
   stripeSubscriptionId?: string;
   stripePriceId?: string;
   planInterval?: 'monthly' | 'yearly';
+  startedAt?: string | null;
   currentPeriodEnd?: string | null;
   cancelAtPeriodEnd?: boolean;
   lastVerifiedStripeSessionId?: string;

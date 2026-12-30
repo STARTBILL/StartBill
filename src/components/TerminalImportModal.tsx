@@ -27,6 +27,7 @@ import {
   buildInvoiceFromTerminalRow,
   buildFeeExpenseFromTerminalRows,
   generateTerminalCsvTemplate,
+  generateSupermarketCsvTemplate,
 } from '../lib/terminalImport';
 import { sanitizeFilename } from '../lib/fileSecurity';
 
@@ -64,12 +65,14 @@ export const TerminalImportModal: React.FC<TerminalImportModalProps> = ({
     date: -1,
     amount: -1,
     tax: -1,
+    taxSecondary: -1,
     fee: -1,
     paymentMethod: -1,
     client: -1,
     transactionId: -1,
     status: -1,
     description: -1,
+    register: -1,
   });
   const [deselectedRowIndexes, setDeselectedRowIndexes] = useState<Set<number>>(new Set());
   const [recordFeesAsExpense, setRecordFeesAsExpense] = useState(true);
@@ -93,18 +96,30 @@ export const TerminalImportModal: React.FC<TerminalImportModalProps> = ({
     onClose();
   };
 
-  const handleDownloadTemplate = () => {
-    const csv = '\uFEFF' + generateTerminalCsvTemplate();
+  const handleDownloadTemplate = (kind: 'terminal' | 'supermarket' = 'terminal') => {
+    const csv =
+      '\uFEFF' +
+      (kind === 'supermarket'
+        ? generateSupermarketCsvTemplate()
+        : generateTerminalCsvTemplate());
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = sanitizeFilename('modele_terminal_startbill.csv');
+    a.download = sanitizeFilename(
+      kind === 'supermarket'
+        ? 'modele_caisse_supermarche_startbill.csv'
+        : 'modele_terminal_startbill.csv'
+    );
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    triggerToast('Modèle CSV téléchargé.');
+    triggerToast(
+      kind === 'supermarket'
+        ? 'Modèle CSV Supermarché / Caisse téléchargé.'
+        : 'Modèle CSV téléchargé.'
+    );
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -140,7 +155,11 @@ export const TerminalImportModal: React.FC<TerminalImportModalProps> = ({
         setTerminalName(TERMINAL_PRESET_LABELS[detected]);
       }
       setMapping(suggested);
-      setTaxMode(suggested.tax >= 0 ? 'from_csv' : 'included_province');
+      setTaxMode(
+        suggested.tax >= 0 || suggested.taxSecondary >= 0
+          ? 'from_csv'
+          : 'included_province'
+      );
       setDeselectedRowIndexes(new Set());
       setStep('map');
     } catch (err: any) {
@@ -233,15 +252,17 @@ export const TerminalImportModal: React.FC<TerminalImportModalProps> = ({
     label: string;
     required?: boolean;
   }> = [
-    { key: 'date', label: 'Date de transaction', required: true },
-    { key: 'amount', label: 'Montant / Total', required: true },
-    { key: 'tax', label: 'Taxes (TPS/TVQ/TVH)' },
+    { key: 'date', label: 'Date de transaction / vente', required: true },
+    { key: 'amount', label: 'Montant / Total TTC', required: true },
+    { key: 'tax', label: 'Taxes totales ou TPS / TVH' },
+    { key: 'taxSecondary', label: 'TVQ / TVP (si colonne séparée)' },
     { key: 'fee', label: 'Frais de terminal' },
     { key: 'paymentMethod', label: 'Mode de paiement / Carte' },
-    { key: 'client', label: 'Nom / Courriel du client' },
-    { key: 'transactionId', label: 'ID / Référence unique' },
-    { key: 'status', label: 'Statut (Paid / Refund...)' },
-    { key: 'description', label: 'Description / Article' },
+    { key: 'client', label: 'Client / Carte fidélité' },
+    { key: 'transactionId', label: 'N° ticket / Référence unique' },
+    { key: 'status', label: 'Statut (Payé / Remboursé...)' },
+    { key: 'description', label: 'Description / Rayon / Article' },
+    { key: 'register', label: 'Caisse / Magasin / Succursale' },
   ];
 
   return (
@@ -261,10 +282,10 @@ export const TerminalImportModal: React.FC<TerminalImportModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-black text-slate-900 truncate">
-                Importer les ventes d’un terminal de paiement
+                Importer les ventes d’une caisse ou d’un terminal
               </h2>
               <p className="text-[11px] text-slate-500 font-medium truncate">
-                Square, Stripe Terminal, Clover, Moneris, SumUp, Zettle ou tout autre export CSV.
+                Supermarchés (Rapport Z / POS), Lightspeed, Shopify POS, Global Payments/Desjardins, TD, Square, Moneris, Clover, Stripe, CSV.
               </p>
             </div>
           </div>
@@ -323,10 +344,10 @@ export const TerminalImportModal: React.FC<TerminalImportModalProps> = ({
               <label className="block border-2 border-dashed border-slate-300 hover:border-blue-500 bg-slate-50/70 hover:bg-blue-50/30 rounded-2xl p-8 text-center cursor-pointer transition">
                 <Upload className="w-8 h-8 text-blue-600 mx-auto mb-3" />
                 <span className="block text-sm font-black text-slate-900">
-                  Sélectionner le fichier CSV de votre terminal
+                  Sélectionner l’export CSV / TSV / TXT de votre caisse ou terminal
                 </span>
                 <span className="block text-xs text-slate-500 mt-1">
-                  Exportez l’historique des ventes depuis votre fournisseur (Square, Moneris, Clover, Stripe, SumUp, Desjardins, etc.), puis importez-le ici (max. 5 Mo / 2 000 lignes).
+                  Compatible caisses enregistreuses de supermarchés (Rapport Z), Lightspeed, Shopify POS, Desjardins / Global Payments, TD, Moneris, Square, Clover, Stripe et SumUp (max. 5 Mo / 2 000 lignes).
                 </span>
                 <input
                   type="file"
@@ -342,17 +363,27 @@ export const TerminalImportModal: React.FC<TerminalImportModalProps> = ({
                     Protection automatique anti-doublons &amp; remboursements
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    Les transactions déjà importées, en attente ou remboursées sont détectées et décochées automatiquement.
+                    Les tickets déjà importés, en attente ou remboursés sont détectés automatiquement. Les colonnes TPS et TVQ séparées (supermarchés) sont prises en charge.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleDownloadTemplate}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 shrink-0 cursor-pointer transition"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Modèle CSV</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadTemplate('supermarket')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-800 cursor-pointer transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Modèle Supermarché</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadTemplate('terminal')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Modèle Terminal</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -432,7 +463,7 @@ export const TerminalImportModal: React.FC<TerminalImportModalProps> = ({
                         onChange={(e) => {
                           const colIdx = Number(e.target.value);
                           setMapping((prev) => ({ ...prev, [f.key]: colIdx }));
-                          if (f.key === 'tax' && colIdx >= 0) {
+                          if ((f.key === 'tax' || f.key === 'taxSecondary') && colIdx >= 0) {
                             setTaxMode('from_csv');
                           }
                         }}
@@ -458,8 +489,8 @@ export const TerminalImportModal: React.FC<TerminalImportModalProps> = ({
                   {[
                     {
                       id: 'from_csv' as TerminalTaxMode,
-                      label: 'Utiliser la colonne Taxes du CSV (exact)',
-                      disabled: mapping.tax < 0,
+                      label: 'Utiliser la/les colonnes Taxes (TPS/TVQ) du CSV',
+                      disabled: mapping.tax < 0 && mapping.taxSecondary < 0,
                     },
                     {
                       id: 'included_province' as TerminalTaxMode,

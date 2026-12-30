@@ -1292,7 +1292,7 @@ export default function InvoicesPage({
             className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 hover:border-blue-400 text-slate-700 text-xs font-bold shadow-xs transition min-h-[42px] cursor-pointer"
           >
             <Upload className="w-4 h-4 text-blue-600" />
-            <span>Importer terminal (CSV)</span>
+            <span>Importer caisse / terminal</span>
           </button>
 
           <Button
