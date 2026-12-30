@@ -30,6 +30,7 @@ export const LEGAL_COMPANY_INFO = {
   federalNumber: '1001795209',
   headquarters: '6-2160 Highway 7, suite 653 Vaughan, ON, Canada - L4K1W6',
   email: 'contact@startbill.ca',
+  supportEmail: 'support@startbill.ca',
   dpoName: 'Ferline GOUEFACK ZOGNI',
   dpoRole: 'Responsable de la protection des renseignements personnels (DPO)',
   website: 'STARTBILL.ca',

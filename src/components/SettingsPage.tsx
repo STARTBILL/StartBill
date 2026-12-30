@@ -2745,9 +2745,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Responsable DPO</span>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Service client &amp; DPO</span>
                 <div className="text-xs font-black text-slate-800">{LEGAL_COMPANY_INFO.dpoName}</div>
-                <p className="text-[10px] text-blue-600 truncate">{LEGAL_COMPANY_INFO.email}</p>
+                <p className="text-[10px] text-blue-700 truncate">
+                  <a href={`mailto:${LEGAL_COMPANY_INFO.supportEmail}`} className="hover:underline">{LEGAL_COMPANY_INFO.supportEmail}</a>
+                </p>
+                <p className="text-[10px] text-blue-600 truncate">
+                  <a href={`mailto:${LEGAL_COMPANY_INFO.email}`} className="hover:underline">{LEGAL_COMPANY_INFO.email}</a>
+                </p>
               </div>
 
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
@@ -2764,6 +2769,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
 
             <div className="flex flex-wrap gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setScreen('contact')}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition flex items-center gap-2 cursor-pointer shadow-xs"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>Contacter le Service client</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setScreen('legal')}

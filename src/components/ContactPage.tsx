@@ -9,6 +9,9 @@ import {
   Send,
   AlertCircle,
   Loader2,
+  LifeBuoy,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { doc, setDoc } from 'firebase/firestore';
 import { ScreenId } from '../types';
@@ -21,6 +24,9 @@ interface ContactPageProps {
   setScreen: (screen: ScreenId) => void;
   onOpenLegalDoc?: (docId: string) => void;
   triggerToast?: (msg: string) => void;
+  isEmbedded?: boolean;
+  defaultName?: string;
+  defaultEmail?: string;
 }
 
 const CONTACT_SUBJECTS = [
@@ -41,9 +47,12 @@ export default function ContactPage({
   setScreen,
   onOpenLegalDoc,
   triggerToast,
+  isEmbedded = false,
+  defaultName = '',
+  defaultEmail = '',
 }: ContactPageProps) {
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  const [name, setName] = useState(defaultName);
+  const [email, setEmail] = useState(defaultEmail);
   const [subject, setSubject] = useState(CONTACT_SUBJECTS[0]);
   const [message, setMessage] = useState('');
   const [websiteTrap, setWebsiteTrap] = useState('');
@@ -51,6 +60,16 @@ export default function ContactPage({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [submittedRef, setSubmittedRef] = useState<string | null>(null);
+  const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
+
+  const handleCopyEmail = (addr: string) => {
+    try {
+      navigator.clipboard?.writeText(addr);
+    } catch {}
+    setCopiedEmail(addr);
+    triggerToast?.(`Adresse copiée : ${addr}`);
+    setTimeout(() => setCopiedEmail((prev) => (prev === addr ? null : prev)), 2000);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -149,7 +168,7 @@ export default function ContactPage({
     } catch (err: any) {
       setError(
         err?.message ||
-          `Impossible d’enregistrer ta demande pour le moment. Tu peux aussi écrire à ${LEGAL_COMPANY_INFO.email}.`
+          `Impossible d’enregistrer ta demande pour le moment. Tu peux aussi écrire à ${LEGAL_COMPANY_INFO.supportEmail}.`
       );
     } finally {
       setIsSubmitting(false);
@@ -157,61 +176,122 @@ export default function ContactPage({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans flex flex-col">
-      <header className="w-full bg-white border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-8">
+    <div className={isEmbedded ? 'w-full text-slate-900 font-sans' : 'min-h-screen bg-slate-50 text-slate-900 font-sans flex flex-col'}>
+      {!isEmbedded && (
+        <header className="w-full bg-white border-b border-slate-200">
+          <div className="max-w-6xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-8">
+            <button
+              type="button"
+              onClick={() => setScreen('landing')}
+              className="inline-flex items-center cursor-pointer whitespace-nowrap shrink-0"
+              aria-label="StartBill — Retour à l'accueil"
+            >
+              <StartBillLogo variant="horizontal" size="sm" showTagline={false} />
+            </button>
+
+            <nav aria-label="Navigation principale" className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+              <button type="button" onClick={() => setScreen('landing')} className="hover:text-blue-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+                Accueil
+              </button>
+              <button type="button" onClick={() => setScreen('pricing')} className="hover:text-blue-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+                Tarifs
+              </button>
+              <button type="button" onClick={() => (onOpenLegalDoc ? onOpenLegalDoc('politique-confidentialite') : setScreen('legal'))} className="hover:text-blue-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+                Loi 25 &amp; Légal
+              </button>
+            </nav>
+
+            <button
+              type="button"
+              onClick={() => setScreen('login')}
+              className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Connexion
+            </button>
+          </div>
+        </header>
+      )}
+
+      <main className={isEmbedded ? 'w-full max-w-6xl mx-auto px-4 sm:px-8 py-6 sm:py-8' : 'flex-1 w-full max-w-6xl mx-auto px-5 sm:px-8 py-10 sm:py-14'}>
+        {!isEmbedded && (
           <button
             type="button"
             onClick={() => setScreen('landing')}
-            className="inline-flex items-center cursor-pointer whitespace-nowrap shrink-0"
-            aria-label="StartBill — Retour à l'accueil"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-blue-600 transition-colors mb-8 cursor-pointer"
           >
-            <StartBillLogo variant="horizontal" size="sm" showTagline={false} />
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            <span>Retour à l’accueil</span>
           </button>
-
-          <nav aria-label="Navigation principale" className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
-            <button type="button" onClick={() => setScreen('landing')} className="hover:text-blue-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer">
-              Accueil
-            </button>
-            <button type="button" onClick={() => setScreen('pricing')} className="hover:text-blue-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer">
-              Tarifs
-            </button>
-            <button type="button" onClick={() => (onOpenLegalDoc ? onOpenLegalDoc('politique-confidentialite') : setScreen('legal'))} className="hover:text-blue-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer">
-              Loi 25 &amp; Légal
-            </button>
-          </nav>
-
-          <button
-            type="button"
-            onClick={() => setScreen('login')}
-            className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Connexion
-          </button>
-        </div>
-      </header>
-
-      <main className="flex-1 w-full max-w-6xl mx-auto px-5 sm:px-8 py-10 sm:py-14">
-        <button
-          type="button"
-          onClick={() => setScreen('landing')}
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-blue-600 transition-colors mb-8 cursor-pointer"
-        >
-          <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-          <span>Retour à l’accueil</span>
-        </button>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
           {/* Contact Information */}
           <section aria-labelledby="contact-heading" className="lg:col-span-5 space-y-6">
             <div className="space-y-3">
-              <p className="text-xs font-semibold text-blue-700">Contact &amp; Support Canada</p>
+              <p className="text-xs font-semibold text-blue-700">Service client &amp; Support Canada</p>
               <h1 id="contact-heading" className="text-3xl sm:text-4xl font-bold text-slate-900 tracking-tight leading-tight text-balance">
-                Écris à l’équipe StartBill
+                Besoin d’aide ? Contacte l’équipe StartBill
               </h1>
               <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-                Une question sur le calcul TPS/TVQ/TVH, ton abonnement Stripe, l’import CSV de terminal de paiement ou tes droits en vertu de la Loi 25 ? Envoie-nous ta demande ci-contre.
+                Un souci technique, une question sur les taxes TPS/TVQ/TVH, ton abonnement Stripe, l’import CSV ou tes droits (Loi 25) ? Écris-nous directement par courriel ou via le formulaire ci-contre.
               </p>
+            </div>
+
+            {/* Direct official email cards */}
+            <div className="space-y-3">
+              <div className="bg-blue-50/80 border border-blue-200 rounded-xl p-4 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+                    <LifeBuoy className="w-4 h-4" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 text-sm">
+                    <div className="font-bold text-slate-900">Service client &amp; support technique</div>
+                    <p className="text-xs text-slate-600 mb-1">Problème technique, facturation, Stripe, import CSV ou remboursement.</p>
+                    <a
+                      href={`mailto:${LEGAL_COMPANY_INFO.supportEmail}`}
+                      className="text-blue-700 hover:underline font-bold break-all"
+                    >
+                      {LEGAL_COMPANY_INFO.supportEmail}
+                    </a>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopyEmail(LEGAL_COMPANY_INFO.supportEmail)}
+                  className="p-2 rounded-lg bg-white border border-blue-200 text-blue-700 hover:bg-blue-100 transition shrink-0 cursor-pointer"
+                  title="Copier support@startbill.ca"
+                  aria-label="Copier l'adresse support@startbill.ca"
+                >
+                  {copiedEmail === LEGAL_COMPANY_INFO.supportEmail ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                </button>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                    <Mail className="w-4 h-4" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 text-sm">
+                    <div className="font-bold text-slate-900">Contact général &amp; vie privée (DPO)</div>
+                    <p className="text-xs text-slate-600 mb-1">Questions générales, partenariats ou demandes Loi 25 / RGPD.</p>
+                    <a
+                      href={`mailto:${LEGAL_COMPANY_INFO.email}`}
+                      className="text-blue-700 hover:underline font-bold break-all"
+                    >
+                      {LEGAL_COMPANY_INFO.email}
+                    </a>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopyEmail(LEGAL_COMPANY_INFO.email)}
+                  className="p-2 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100 transition shrink-0 cursor-pointer"
+                  title="Copier contact@startbill.ca"
+                  aria-label="Copier l'adresse contact@startbill.ca"
+                >
+                  {copiedEmail === LEGAL_COMPANY_INFO.email ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
@@ -231,19 +311,6 @@ export default function ContactPage({
                 <div className="text-sm">
                   <div className="font-semibold text-slate-900">Adresse de correspondance</div>
                   <div className="text-slate-600">{LEGAL_COMPANY_INFO.headquarters}</div>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-3">
-                <Mail className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="text-sm">
-                  <div className="font-semibold text-slate-900">Courriel général &amp; support</div>
-                  <a
-                    href={`mailto:${LEGAL_COMPANY_INFO.email}`}
-                    className="text-blue-700 hover:underline font-medium"
-                  >
-                    {LEGAL_COMPANY_INFO.email}
-                  </a>
                 </div>
               </div>
 
@@ -428,22 +495,24 @@ export default function ContactPage({
         </div>
       </main>
 
-      <footer className="w-full bg-white border-t border-slate-200 py-6">
-        <div className="max-w-6xl mx-auto px-5 sm:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-600">
-          <span>© 2026 {LEGAL_COMPANY_INFO.name} — Société fédérale n° {LEGAL_COMPANY_INFO.federalNumber}</span>
-          <div className="flex flex-wrap items-center gap-5">
-            <button type="button" onClick={() => (onOpenLegalDoc ? onOpenLegalDoc('politique-confidentialite') : setScreen('legal'))} className="hover:text-blue-600 cursor-pointer">
-              Confidentialité (Loi 25)
-            </button>
-            <button type="button" onClick={() => (onOpenLegalDoc ? onOpenLegalDoc('cgu') : setScreen('legal'))} className="hover:text-blue-600 cursor-pointer">
-              CGU / CGV
-            </button>
-            <button type="button" onClick={() => (onOpenLegalDoc ? onOpenLegalDoc('mentions-legales') : setScreen('legal'))} className="hover:text-blue-600 cursor-pointer">
-              Mentions légales
-            </button>
+      {!isEmbedded && (
+        <footer className="w-full bg-white border-t border-slate-200 py-6">
+          <div className="max-w-6xl mx-auto px-5 sm:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-600">
+            <span>© 2026 {LEGAL_COMPANY_INFO.name} — Société fédérale n° {LEGAL_COMPANY_INFO.federalNumber}</span>
+            <div className="flex flex-wrap items-center gap-5">
+              <button type="button" onClick={() => (onOpenLegalDoc ? onOpenLegalDoc('politique-confidentialite') : setScreen('legal'))} className="hover:text-blue-600 cursor-pointer">
+                Confidentialité (Loi 25)
+              </button>
+              <button type="button" onClick={() => (onOpenLegalDoc ? onOpenLegalDoc('cgu') : setScreen('legal'))} className="hover:text-blue-600 cursor-pointer">
+                CGU / CGV
+              </button>
+              <button type="button" onClick={() => (onOpenLegalDoc ? onOpenLegalDoc('mentions-legales') : setScreen('legal'))} className="hover:text-blue-600 cursor-pointer">
+                Mentions légales
+              </button>
+            </div>
           </div>
-        </div>
-      </footer>
+        </footer>
+      )}
     </div>
   );
 }

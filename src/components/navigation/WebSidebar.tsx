@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, FileText, Receipt, Users, BarChart3, Settings, Bell, Globe, Package } from 'lucide-react';
+import { LayoutDashboard, FileText, Receipt, Users, BarChart3, Settings, Bell, Globe, Package, LifeBuoy } from 'lucide-react';
 import { ScreenId } from '../../types';
 import { useRegional } from '../../context/RegionalContext';
 import { REGIONS } from '../../data/regions';
@@ -28,7 +28,8 @@ export const WebSidebar: React.FC<WebSidebarProps> = ({
     { id: 'products', label: 'Produits & Services', icon: Package },
     { id: 'reports', label: 'Rapports TPS/TVQ', icon: BarChart3 },
     { id: 'settings', label: 'Paramètres', icon: Settings },
-    { id: 'notifications', label: 'Alertes', icon: Bell }
+    { id: 'notifications', label: 'Alertes', icon: Bell },
+    { id: 'contact', label: 'Service client', icon: LifeBuoy }
   ];
 
   return (

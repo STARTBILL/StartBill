@@ -56,7 +56,8 @@ import {
   Smartphone,
   Calculator,
   Camera,
-  Loader2
+  Loader2,
+  LifeBuoy
 } from 'lucide-react';
 import { Invoice, Expense, Client, ScreenId, InvoiceStatus, ProductItem, CompanyProfile } from '../types';
 import { DEFAULT_COMPANIES } from '../data/defaultCompanies';
@@ -1433,6 +1434,7 @@ export default function DeviceSimulator({
               { id: 'settings' as ScreenId, label: 'Paramètres', sublabel: 'Configuration générale', icon: Settings, isPublic: false },
               { id: 'legal' as ScreenId, label: 'Centre Juridique & RGPD', sublabel: '14 documents & Lois', icon: Scale, isPublic: false },
               { id: 'pricing' as ScreenId, label: 'Abonnement & Forfaits', sublabel: 'Gérer mon abonnement', icon: Zap, isPublic: false, badge: effectivePlan === 'free' ? 'GRATUIT' : effectivePlan.toUpperCase() },
+              { id: 'contact' as ScreenId, label: 'Service client', sublabel: 'Support & assistance', icon: LifeBuoy, isPublic: true, badge: 'AIDE' },
               ...(isSuperAdminUser ? [
                 { id: 'admin' as ScreenId, label: 'Administration', sublabel: 'CEO Command Center', icon: ShieldCheck, isPublic: false, badge: 'ADMIN' }
               ] : [])
@@ -1658,10 +1660,9 @@ export default function DeviceSimulator({
     'landing', 
     'choose_region', 
     'login', 
-    'contact',
     'company_setup', 
     'welcome_dashboard'
-  ].includes(currentScreen);
+  ].includes(currentScreen) || (currentScreen === 'contact' && !isAuthenticated);
 
   // Show full SaaS navigation chrome when not in onboarding
   const showSaaSChrome = !isOnboarding;
@@ -1778,7 +1779,7 @@ export default function DeviceSimulator({
                  currentScreen === 'pricing' ? 'Forfaits & Abonnements' :
                  currentScreen === 'settings' ? 'Paramètres & Configuration' :
                  currentScreen === 'legal' ? 'Centre Juridique & Conformité Loi 25' :
-                 currentScreen === 'contact' ? 'Contact & Support' :
+                 currentScreen === 'contact' ? 'Service client & Support' :
                  currentScreen === 'admin' ? 'Super Administration' :
                  currentScreen === 'notifications' ? 'Centre de Notifications' :
                  'Espace Professionnel'}
@@ -3750,6 +3751,9 @@ export default function DeviceSimulator({
             setScreen={setScreen}
             onOpenLegalDoc={openLegalDoc}
             triggerToast={triggerToast}
+            isEmbedded={isAuthenticated}
+            defaultName={authUser?.fullName || companyName || ''}
+            defaultEmail={authUser?.email || ''}
           />
         )}
 

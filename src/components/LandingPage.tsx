@@ -104,9 +104,9 @@ export default function LandingPage({
             <button
               type="button"
               onClick={() => setScreen('contact')}
-              className="hover:text-blue-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-blue-700 hover:text-blue-800 font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Contact
+              Service client
             </button>
           </nav>
 
@@ -515,8 +515,8 @@ export default function LandingPage({
               <button type="button" onClick={() => setScreen('pricing')} className="hover:text-blue-600 transition-colors cursor-pointer">
                 Tarifs
               </button>
-              <button type="button" onClick={() => setScreen('contact')} className="hover:text-blue-600 transition-colors cursor-pointer">
-                Contact
+              <button type="button" onClick={() => setScreen('contact')} className="hover:text-blue-600 transition-colors cursor-pointer font-semibold text-blue-700">
+                Service client
               </button>
               <button type="button" onClick={() => openLegalDocument('politique-confidentialite')} className="hover:text-blue-600 transition-colors cursor-pointer">
                 Confidentialité (Loi 25)
@@ -538,12 +538,19 @@ export default function LandingPage({
             </nav>
           </div>
           <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-500">
-            <span>{LEGAL_COMPANY_INFO.headquarters}</span>
             <span>
-              Responsable vie privée (Loi 25) : {LEGAL_COMPANY_INFO.dpoName} ·{' '}
-              <a href={`mailto:${LEGAL_COMPANY_INFO.email}`} className="text-blue-700 hover:underline">
+              Service client :{' '}
+              <a href={`mailto:${LEGAL_COMPANY_INFO.supportEmail}`} className="text-blue-700 font-semibold hover:underline">
+                {LEGAL_COMPANY_INFO.supportEmail}
+              </a>
+              {' · '}
+              Contact général :{' '}
+              <a href={`mailto:${LEGAL_COMPANY_INFO.email}`} className="text-blue-700 font-semibold hover:underline">
                 {LEGAL_COMPANY_INFO.email}
               </a>
+            </span>
+            <span>
+              {LEGAL_COMPANY_INFO.headquarters} · DPO : {LEGAL_COMPANY_INFO.dpoName}
             </span>
           </div>
         </div>
