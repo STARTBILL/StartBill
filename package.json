@@ -70,6 +70,7 @@
     },
     "@fastify/busboy": "3.2.7",
     "flatted": "3.6.1",
-    "protobufjs": "7.6.6"
+    "protobufjs": "7.6.6",
+    "minimatch": "11.0.25"
   }
 }
